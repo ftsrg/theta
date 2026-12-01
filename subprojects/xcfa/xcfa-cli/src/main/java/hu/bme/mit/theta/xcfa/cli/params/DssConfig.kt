@@ -114,6 +114,14 @@ data class DssConfig(
     description = "Search strategy of the CEGAR block checkers' abstraction, as --search",
   )
   var cegarSearch: Search = Search.ERR,
+  @Parameter(
+    names = ["--dss-solver"],
+    hidden = true,
+    description =
+      "Solver of the CEGAR block checkers and the DSS operators (default: Z3, or Z3:new with " +
+        "--dss-executor CONCURRENT)",
+  )
+  var solver: String? = null,
   @Parameter(names = ["--dss-executor"], description = "How the block analyses are run")
   var executor: DssExecutor = DssExecutor.SEQUENTIAL,
   @Parameter(
@@ -237,7 +245,7 @@ data class DssConfig(
         "from every stored one, and from top while a predecessor is silent) or CPACHECKER (it " +
         "does not imply the sender's stored one; loop predecessors are forgotten when the rest " +
         "change; runs from the stored ones or top, under each kept violation condition only, " +
-        "and sends once every loop predecessor is stable). CPACHECKER needs " +
+        "and sends once every other loop predecessor is stable). CPACHECKER needs " +
         "--dss-violation-storage ORIGIN",
   )
   var preconditionHandling: DssPreconditionHandling = DssPreconditionHandling.THETA,

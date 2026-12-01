@@ -45,7 +45,8 @@ used by several threads. `Z3:new` is thread-safe, but its interpolation fails on
 
 ### Experimental (hidden) options
 
-These are for benchmarking and may change: `--dss-max-parallel-blocks` (with `CONCURRENT`, at most
+These are for benchmarking and may change: `--dss-solver` (the solver of the CEGAR block checkers
+and the DSS operators), `--dss-max-parallel-blocks` (with `CONCURRENT`, at most
 this many block analyses at a time), `--dss-tree-postcondition` (a CEGAR block's postcondition from
 the paths of its ARG, abstracted onto the block's predicates once at the exit, like CPAchecker's
 block abstraction; `TreePostcondition.kt`; with `--dss-tree-exit-paths`, paths meeting at the exit
@@ -112,6 +113,12 @@ Checkers are injected as `(XCFA) -> XcfaChecker`, so these packages do not depen
   predicate states are not canonical, so the same entry states can arrive split differently.
 * **A violation condition reached from top is always reported**, also when it was sent before: the
   predecessor replaces its stored condition with each new one, so suppressing it would lose it.
+* **A self-loop block does not wait for its own soundness** (`--dss-precondition-handling
+  CPACHECKER`): it would become sound only by repeating a postcondition, which needs the very rerun
+  the wait suppresses, so its run would stall and quiescence would report a wrong SAFE.
+* **A known path found from a new start state is sent again** (`--dss-violation-storage ORIGIN`):
+  the receiver does not keep a condition whose path includes a kept one's, so a path sent once and
+  refuted under the old preconditions would be lost; the receiver reanalyzes such a repeat.
 * **Witnesses**: correctness witnesses from the block invariants, violation witnesses stitched along
   the violation conditions. CPAchecker's DSS reports none. An UNSAFE whose path cannot be stitched
   is reported as unknown.

@@ -12,6 +12,8 @@ message-passing network with its executors. The `--backend DSS` wiring lives in 
   `xcfa-cli`, as Sonar only counts a module's own tests towards its coverage.
 - End-to-end verdicts are one table in `DssVerdictTest`, run with `runDssActorsSequentially` (legacy
   Z3 is not thread-safe). Keep its loop bounds small: DSS unrolls a loop up to the violation.
+- MathSAT runs only in a child JVM (`runCliInChildJvm` in `XcfaCliDssTest`): its native library
+  can crash the JVM that loads it.
 - Run `DssVerdictTest`'s methods in separate Gradle invocations: its JVM's native memory grows by
   about 1 GB per 10 s and the whole class needs over 16 GB.
 

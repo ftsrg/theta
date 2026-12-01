@@ -32,6 +32,7 @@ import kotlin.io.path.absolutePathString
 import kotlin.io.path.createTempDirectory
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.Arguments
@@ -317,6 +318,30 @@ class XcfaCliDssTest {
     )
   }
 
+  /**
+   * MathSAT's interpolants refute the one-iteration path at the loop entry, so the violation is
+   * found only if the self-loop block reruns on its own postconditions and resends known paths.
+   */
+  @Test
+  fun `CPAchecker's precondition handling finds the violation with MathSAT`() {
+    val output =
+      runCliInChildJvm(
+        "loop_unsafe",
+        "--dss-solver",
+        "JavaSMT:MATHSAT5",
+        "--dss-violation-conditions",
+        "PATHS",
+        "--dss-violation-messages",
+        "PER_PATH",
+        "--dss-violation-storage",
+        "ORIGIN",
+        "--dss-precondition-handling",
+        "CPACHECKER",
+      )
+    assumeTrue(!output.contains("A fatal error has been detected")) { "MathSAT crashed: $output" }
+    assertTrue(output.contains("SafetyResult Unsafe")) { output }
+  }
+
   @ParameterizedTest(name = "{0} on {1}")
   @MethodSource("options")
   fun `every option keeps the verdict`(options: List<String>, program: String) {
@@ -497,6 +522,38 @@ class XcfaCliDssTest {
     } finally {
       temp.toFile().deleteRecursively()
     }
+  }
+
+  /**
+   * The output of a DSS run on [program] in a JVM of its own: MathSAT's native library can crash
+   * the JVM that loads it, which must not be the test JVM.
+   */
+  private fun runCliInChildJvm(program: String, vararg options: String): String {
+    val java = ProcessHandle.current().info().command().orElse("java")
+    val process =
+      ProcessBuilder(
+          java,
+          "-Xss120m",
+          "-cp",
+          System.getProperty("java.class.path"),
+          XcfaCli::class.java.name,
+          "--backend",
+          "DSS",
+          *options,
+          "--property",
+          javaClass.getResource("/c/dss/unreach-call.prp")!!.path,
+          "--input",
+          javaClass.getResource("/c/dss/$program.c")!!.path,
+          "--output",
+          "NONE",
+          "--loglevel",
+          "RESULT",
+        )
+        .redirectErrorStream(true)
+        .start()
+    val output = process.inputStream.bufferedReader().readText()
+    process.waitFor()
+    return output
   }
 
   /** The SV-COMP witness of a DSS run on [program] with emergent27's settings. */
