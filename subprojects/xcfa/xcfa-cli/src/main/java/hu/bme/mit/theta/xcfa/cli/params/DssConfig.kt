@@ -84,6 +84,14 @@ data class DssConfig(
   @Parameter(names = ["--dss-executor"], description = "How the block analyses are run")
   var executor: DssExecutor = DssExecutor.SEQUENTIAL,
   @Parameter(
+    names = ["--dss-max-parallel-blocks"],
+    hidden = true,
+    description =
+      "--dss-executor CONCURRENT: at most this many block analyses run at the same time (0: no " +
+        "limit); every block keeps its own thread",
+  )
+  var maxParallelBlocks: Int = 0,
+  @Parameter(
     names = ["--dss-global-predicate-pool"],
     description = "Seed every block's initial precision with every assume condition of the program",
     // A Boolean flag that defaults to true needs arity 1 to be turned off

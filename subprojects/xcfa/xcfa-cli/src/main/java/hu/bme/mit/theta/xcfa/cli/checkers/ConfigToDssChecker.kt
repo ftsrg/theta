@@ -228,7 +228,12 @@ fun getDssChecker(
   val dssResult =
     try {
       when (dssConfig.executor) {
-        DssExecutor.CONCURRENT -> runDssActors(blockGraph, behaviorFor = behaviorFor)
+        DssExecutor.CONCURRENT ->
+          runDssActors(
+            blockGraph,
+            behaviorFor = behaviorFor,
+            maxParallelBlocks = dssConfig.maxParallelBlocks,
+          )
         DssExecutor.SEQUENTIAL -> runDssActorsSequentially(blockGraph, behaviorFor = behaviorFor)
         DssExecutor.PROCESS ->
           runDssActorsInProcesses(
@@ -247,6 +252,7 @@ fun getDssChecker(
     } finally {
       // Block checkers register counterexample monitors globally; later CEGAR runs would see them
       MonitorCheckpoint.reset()
+      logBlockStatistics(behaviors.values, logger)
     }
 
   val witnesses =
@@ -274,6 +280,24 @@ fun getDssChecker(
       SafetyResult.unsafe(trace, EmptyProof.getInstance())
     }
   }
+}
+
+/** The block counters summed over every in-process block; worker processes keep their own. */
+private fun logBlockStatistics(behaviors: Collection<DssBlockBehavior>, logger: Logger) {
+  if (behaviors.isEmpty()) return
+  val totals = LinkedHashMap<String, Long>()
+  for (behavior in behaviors) {
+    for ((name, value) in behavior.statistics()) {
+      val number = value.toLongOrNull() ?: continue
+      totals.merge(name, number) { a, b -> if (name == "vcMaxAtoms") maxOf(a, b) else a + b }
+    }
+  }
+  if (totals.isEmpty()) return
+  logger.write(
+    Logger.Level.INFO,
+    "DSS block statistics: %s\n",
+    totals.entries.joinToString(" ") { "${it.key}=${it.value}" },
+  )
 }
 
 private const val STITCH_TRACE_LINES = 8

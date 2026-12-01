@@ -73,6 +73,8 @@ class PredicateBlockBehavior(
   private val solverFactory: SolverFactory? = null,
 ) : DssBlockBehavior {
 
+  private val statistics = DssBlockStatistics()
+
   private data class Summary(val state: Expr<BoolType>, val precision: Set<Expr<BoolType>>) {
     val isTop: Boolean
       get() = state == True()
@@ -184,6 +186,7 @@ class PredicateBlockBehavior(
     val condition =
       requireNotNull(message.violationCondition) { "Expected a violation condition in $message" }
     val sender = message.senderId
+    statistics.violationConditionsReceived++
     val old = violationConditions.remove(sender).orEmpty().toSet()
     if (operators.isUnsat(condition)) return false
     violationConditions[sender] = mutableListOf(condition)
@@ -316,6 +319,7 @@ class PredicateBlockBehavior(
     violationCondition: Expr<BoolType>?,
     keepSpecificationTargets: Boolean = true,
   ): RunResult {
+    statistics.analyses++
     val extraction =
       extractBlockXcfa(
         sourceProcedure,
@@ -496,8 +500,13 @@ class PredicateBlockBehavior(
     if (condition == null || condition == False()) return emptyList()
     if (block.isRoot && operators.isUnsat(condition)) return emptyList()
     reportedViolationConditions += condition
+    statistics.violationConditionsSent++
+    statistics.largestViolationCondition =
+      maxOf(statistics.largestViolationCondition, ExprUtils.getAtoms(condition).size)
     return listOf(DssViolationConditionMessage(block.id, condition))
   }
+
+  override fun statistics(): Map<String, String> = statistics.toMap()
 
   override fun witness(): DssBlockWitness =
     DssBlockWitness(invariants(), violationRecords.toList(), reportedViolationConditions.toList())
