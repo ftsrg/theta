@@ -20,8 +20,12 @@ import hu.bme.mit.theta.analysis.expr.refinement.*
 import hu.bme.mit.theta.analysis.pred.*
 import hu.bme.mit.theta.analysis.ptr.*
 import hu.bme.mit.theta.xcfa.analysis.*
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssOriginPostcondition
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssPreconditionHandling
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssTreeAbstraction
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationMessages
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationStorage
 import hu.bme.mit.theta.xcfa.analysis.por.*
 import kotlinx.serialization.Serializable
 
@@ -140,6 +144,16 @@ data class DssConfig(
   )
   var reuseBlockPrecision: Boolean = false,
   @Parameter(
+    names = ["--dss-start-state-atoms"],
+    hidden = true,
+    description =
+      "Add the atoms of a block run's start state (its precondition) to the run's precision. " +
+        "CPAchecker adds none: with false, --dss-reset-precision and no " +
+        "--dss-global-predicate-pool, every run starts from the empty precision as there",
+    arity = 1,
+  )
+  var startStateAtoms: Boolean = true,
+  @Parameter(
     names = ["--dss-tree-postcondition"],
     hidden = true,
     description =
@@ -185,6 +199,57 @@ data class DssConfig(
     arity = 1,
   )
   var knownPathSearch: Boolean = true,
+  @Parameter(
+    names = ["--dss-violation-messages"],
+    hidden = true,
+    description =
+      "How blocks with per-path violation conditions send them: DISJUNCTION (one message with " +
+        "every path found so far, which replaces the sender's earlier one) or PER_PATH (one " +
+        "message per new path, which the predecessor adds to the earlier ones and analyzes " +
+        "alone, as CPAchecker does)",
+  )
+  var violationMessages: DssViolationMessages = DssViolationMessages.DISJUNCTION,
+  @Parameter(
+    names = ["--dss-violation-storage"],
+    hidden = true,
+    description =
+      "Which received violation conditions a block keeps: SENDER (per sender; a new " +
+        "precondition is analyzed under all of them at once) or ORIGIN (as CPAchecker: by the " +
+        "edges of each condition's path, skipping one whose path includes a kept one's; a new " +
+        "precondition reruns the block under each). ORIGIN needs " +
+        "--dss-violation-messages PER_PATH and --dss-violation-conditions PATHS or GRAPH_PATHS",
+  )
+  var violationStorage: DssViolationStorage = DssViolationStorage.SENDER,
+  @Parameter(
+    names = ["--dss-origin-postcondition"],
+    hidden = true,
+    description =
+      "With --dss-violation-storage ORIGIN, the run a new precondition's postcondition comes " +
+        "from: KEPT_CONDITIONS (under all kept violation conditions) or NO_CONDITIONS (without " +
+        "them, as CPAchecker; needs --dss-reset-precision, without which loops do not converge)",
+  )
+  var originPostcondition: DssOriginPostcondition = DssOriginPostcondition.KEPT_CONDITIONS,
+  @Parameter(
+    names = ["--dss-precondition-handling"],
+    hidden = true,
+    description =
+      "When a block reruns on a new precondition: THETA (the union of its states changed; runs " +
+        "from every stored one, and from top while a predecessor is silent) or CPACHECKER (it " +
+        "does not imply the sender's stored one; loop predecessors are forgotten when the rest " +
+        "change; runs from the stored ones or top, under each kept violation condition only, " +
+        "and sends once every loop predecessor is stable). CPACHECKER needs " +
+        "--dss-violation-storage ORIGIN",
+  )
+  var preconditionHandling: DssPreconditionHandling = DssPreconditionHandling.THETA,
+  @Parameter(
+    names = ["--dss-new-origin-from-top"],
+    hidden = true,
+    description =
+      "With --dss-violation-storage ORIGIN, a violation condition with a new origin, in a block " +
+        "with predecessors in its loop, is analyzed from top for the violation conditions it " +
+        "sends, as CPAchecker's seenPrefixes",
+  )
+  var newOriginFromTop: Boolean = false,
   @Parameter(names = ["--dss-worker-port"], hidden = true) var workerPort: Int = 0,
   @Parameter(names = ["--dss-worker-index"], hidden = true) var workerIndex: Int = 0,
   @Parameter(names = ["--dss-worker-blocks"], hidden = true)

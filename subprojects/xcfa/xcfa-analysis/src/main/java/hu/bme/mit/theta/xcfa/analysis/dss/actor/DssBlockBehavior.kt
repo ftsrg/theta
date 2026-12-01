@@ -35,6 +35,8 @@ class DssBlockStatistics {
   var analyses = 0
   var violationConditionsReceived = 0
   var violationConditionsSent = 0
+  var violationConditionsKept = 0
+  var newOriginRuns = 0
   var largestViolationCondition = 0
   var treePostconditions = 0
   var treePostconditionFailures = 0
@@ -47,6 +49,8 @@ class DssBlockStatistics {
         "analyses" to analyses,
         "vcReceived" to violationConditionsReceived,
         "vcSent" to violationConditionsSent,
+        "vcKept" to violationConditionsKept,
+        "newOriginRuns" to newOriginRuns,
         "vcMaxAtoms" to largestViolationCondition,
         "treePost" to treePostconditions,
         "treePostFailed" to treePostconditionFailures,

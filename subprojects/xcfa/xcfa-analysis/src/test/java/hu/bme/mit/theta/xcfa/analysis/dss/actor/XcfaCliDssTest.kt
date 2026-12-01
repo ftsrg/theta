@@ -83,6 +83,42 @@ class XcfaCliDssTest {
           listOf("--dss-tree-postcondition", "--dss-tree-abstraction", "BOOLEAN"),
           listOf("--dss-cegar-refinement", "MULTI_SEQ"),
           listOf("--dss-violation-conditions", "PATHS", "--dss-known-path-search", "false"),
+          listOf("--dss-violation-conditions", "PATHS", "--dss-violation-messages", "PER_PATH"),
+          listOf("--dss-start-state-atoms", "false"),
+          listOf(
+            "--dss-violation-conditions",
+            "PATHS",
+            "--dss-violation-messages",
+            "PER_PATH",
+            "--dss-violation-storage",
+            "ORIGIN",
+            "--dss-precondition-handling",
+            "CPACHECKER",
+            "--dss-new-origin-from-top",
+            "--dss-executor",
+            "PROCESS",
+          ),
+          listOf("--dss-reset-precision", "--dss-start-state-atoms", "false"),
+          listOf(
+            "--dss-violation-conditions",
+            "PATHS",
+            "--dss-violation-messages",
+            "PER_PATH",
+            "--dss-violation-storage",
+            "ORIGIN",
+            "--dss-executor",
+            "PROCESS",
+          ),
+          listOf(
+            "--dss-violation-conditions",
+            "GRAPH_PATHS",
+            "--dss-cegar-refinement",
+            "MULTI_SEQ",
+            "--dss-violation-messages",
+            "PER_PATH",
+            "--dss-executor",
+            "PROCESS",
+          ),
           listOf("--dss-violation-conditions", "GRAPH_PATHS"),
           listOf(
             "--dss-violation-conditions",
@@ -169,6 +205,113 @@ class XcfaCliDssTest {
           "GRAPH_PATHS",
           "--dss-cegar-refinement",
           "MULTI_SEQ",
+        )
+        .contains(expected(program))
+    )
+  }
+
+  @ParameterizedTest(name = "{0} on {1}")
+  @MethodSource("decompositions")
+  fun `every decomposition gives the right verdict with one violation message per path`(
+    decomposition: String,
+    program: String,
+  ) {
+    assertTrue(
+      dssVerdict(
+          program,
+          "--dss-decomposition",
+          decomposition,
+          "--dss-violation-conditions",
+          "GRAPH_PATHS",
+          "--dss-cegar-refinement",
+          "MULTI_SEQ",
+          "--dss-violation-messages",
+          "PER_PATH",
+        )
+        .contains(expected(program))
+    )
+  }
+
+  @ParameterizedTest(name = "{0} on {1}")
+  @MethodSource("decompositions")
+  fun `every decomposition gives the right verdict with violation conditions kept by origin`(
+    decomposition: String,
+    program: String,
+  ) {
+    assertTrue(
+      dssVerdict(
+          program,
+          "--dss-decomposition",
+          decomposition,
+          "--dss-violation-conditions",
+          "GRAPH_PATHS",
+          "--dss-cegar-refinement",
+          "MULTI_SEQ",
+          "--dss-violation-messages",
+          "PER_PATH",
+          "--dss-violation-storage",
+          "ORIGIN",
+        )
+        .contains(expected(program))
+    )
+  }
+
+  @ParameterizedTest(name = "{0} on {1}")
+  @MethodSource("decompositions")
+  fun `every decomposition gives the right verdict with CPAchecker's precision`(
+    decomposition: String,
+    program: String,
+  ) {
+    assertTrue(
+      dssVerdict(
+          program,
+          "--dss-decomposition",
+          decomposition,
+          "--dss-reset-precision",
+          "--dss-start-state-atoms",
+          "false",
+          "--dss-violation-conditions",
+          "GRAPH_PATHS",
+          "--dss-cegar-refinement",
+          "MULTI_SEQ",
+          "--dss-violation-messages",
+          "PER_PATH",
+          "--dss-violation-storage",
+          "ORIGIN",
+          "--dss-origin-postcondition",
+          "NO_CONDITIONS",
+        )
+        .contains(expected(program))
+    )
+  }
+
+  @ParameterizedTest(name = "{0} on {1}")
+  @MethodSource("decompositions")
+  fun `every decomposition gives the right verdict with CPAchecker's precondition handling`(
+    decomposition: String,
+    program: String,
+  ) {
+    assertTrue(
+      dssVerdict(
+          program,
+          "--dss-decomposition",
+          decomposition,
+          "--dss-reset-precision",
+          "--dss-start-state-atoms",
+          "false",
+          "--dss-violation-conditions",
+          "GRAPH_PATHS",
+          "--dss-cegar-refinement",
+          "MULTI_SEQ",
+          "--dss-violation-messages",
+          "PER_PATH",
+          "--dss-violation-storage",
+          "ORIGIN",
+          "--dss-origin-postcondition",
+          "NO_CONDITIONS",
+          "--dss-precondition-handling",
+          "CPACHECKER",
+          "--dss-new-origin-from-top",
         )
         .contains(expected(program))
     )

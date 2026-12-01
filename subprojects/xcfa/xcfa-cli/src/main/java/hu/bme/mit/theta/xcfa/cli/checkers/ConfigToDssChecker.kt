@@ -237,6 +237,13 @@ fun getDssChecker(
         treeAbstraction = dssConfig.treeAbstraction,
         violationConditionMode = dssConfig.violationConditions,
         knownPathSearch = dssConfig.knownPathSearch,
+        violationMessages = dssConfig.violationMessages,
+        violationStorage = dssConfig.violationStorage,
+        startStateAtoms = dssConfig.startStateAtoms,
+        originPostcondition = dssConfig.originPostcondition,
+        preconditionHandling = dssConfig.preconditionHandling,
+        loopPredecessorIds = blockGraph.loopPredecessorIds(block),
+        newOriginFromTop = dssConfig.newOriginFromTop,
       )
       .also { behaviors[block.id] = it }
   }

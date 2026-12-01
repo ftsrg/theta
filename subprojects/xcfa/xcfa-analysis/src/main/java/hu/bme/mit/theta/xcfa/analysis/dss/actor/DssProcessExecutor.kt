@@ -316,6 +316,9 @@ private fun writeMessage(out: DataOutputStream, codec: DssExprCodec, message: Ds
       writeString(out, message.senderId)
       out.writeBoolean(message.violationCondition != null)
       message.violationCondition?.let { codec.write(out, it) }
+      out.writeBoolean(message.addsPath)
+      out.writeInt(message.origin.size)
+      message.origin.forEach { writeString(out, it) }
     }
     else -> error("A block behavior does not send ${message.type} messages")
   }
@@ -333,6 +336,8 @@ private fun readMessage(input: DataInputStream, codec: DssExprCodec): DssMessage
       DssViolationConditionMessage(
         readString(input),
         if (input.readBoolean()) codec.read(input) else null,
+        addsPath = input.readBoolean(),
+        origin = List(input.readInt()) { readString(input) }.toSet(),
       )
     else -> error("Unknown DSS message kind $kind")
   }

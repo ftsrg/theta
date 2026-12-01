@@ -113,6 +113,71 @@ enum class DssViolationConditions {
   GRAPH_PATHS,
 }
 
+/** How a block that uses per-path violation conditions sends them (`--dss-violation-messages`). */
+enum class DssViolationMessages {
+  /**
+   * One message with the disjunction of every path found so far, which replaces the sender's
+   * earlier one at the predecessor; that then analyzes all of the sender's paths at once.
+   */
+  DISJUNCTION,
+  /**
+   * One message per new path, which the predecessor adds to the sender's earlier ones and analyzes
+   * alone, as CPAchecker's paper version does (`DCPAAlgorithm.runAnalysisUnderCondition`). Blocks
+   * with one condition over all paths ([DssViolationConditions.ALL_PATHS]) still send that one.
+   */
+  PER_PATH,
+}
+
+/** Which received violation conditions a block keeps (`--dss-violation-storage`). */
+enum class DssViolationStorage {
+  /**
+   * Per sender: the sender's conditions, which a new precondition analyzes in one run, under their
+   * disjunction.
+   */
+  SENDER,
+  /**
+   * CPAchecker's paper version (`DCPAAlgorithm.errors`): by origin, the edges of the condition's
+   * path from its error to the receiver. A condition whose origin includes a kept one's is
+   * analyzed, but not kept. A new precondition runs the block once under each kept condition, for
+   * violation conditions only; its postcondition and own errors come from the run
+   * [DssOriginPostcondition] names. Needs per-path conditions sent [DssViolationMessages.PER_PATH].
+   */
+  ORIGIN,
+}
+
+/** With [DssViolationStorage.ORIGIN], the run a new precondition's postcondition comes from. */
+enum class DssOriginPostcondition {
+  /**
+   * A run under all kept conditions, as with [DssViolationStorage.SENDER]; its paths into them are
+   * dropped, as their origin is not known.
+   */
+  KEPT_CONDITIONS,
+  /**
+   * A run without received conditions, as CPAchecker's `DCPAAlgorithm.runAnalysis`. Needs
+   * `--dss-reset-precision`: the precision a predecessor sends carries the atoms of every state it
+   * reached, and with it the postconditions of a loop (`x = 0`, `x = 1`, ...) never converge.
+   */
+  NO_CONDITIONS,
+}
+
+/** When a block reruns on a new precondition, and from what (`--dss-precondition-handling`). */
+enum class DssPreconditionHandling {
+  /**
+   * A precondition is new if the union of its states changes; the block then runs from every stored
+   * one, and speculatively from top while a predecessor has sent nothing, and sends its
+   * postcondition and violation conditions.
+   */
+  THETA,
+  /**
+   * CPAchecker's paper version (`DCPAAlgorithm.runAnalysis`): a postcondition is new only if it
+   * does not imply its sender's stored one, and a new one from outside the block's loop forgets the
+   * loop predecessors' (`getLoopPredecessorIds`). Runs start from the stored postconditions or top,
+   * under each kept violation condition, and send once every loop predecessor is sound. Needs
+   * [DssViolationStorage.ORIGIN].
+   */
+  CPACHECKER,
+}
+
 /** CPAchecker's `ViolationConditionOperator`: the weakest precondition of reaching [targets]. */
 fun computeViolationCondition(
   block: Block,
