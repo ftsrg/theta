@@ -143,6 +143,34 @@ class XcfaCliDssTest {
     assertTrue(verdictWithWitness("loop", witness).contains("SafetyResult Safe"))
   }
 
+  /** After inlining, every C function's statements see the variables of all the others. */
+  @Test
+  fun `invariants name only the variables in scope at their statement`() {
+    val witness = dssWitness("inlined", "SEQUENTIAL")
+    val invariants =
+      Regex("""line: (\d+)\s+column: \d+\s+value: '(.*?)'\s+format""", RegexOption.DOT_MATCHES_ALL)
+        .findAll(witness)
+        .map { it.groupValues[1].toInt() to it.groupValues[2] }
+        .toList()
+    assertTrue(invariants.isNotEmpty()) { witness }
+    for ((line, value) in invariants) {
+      // `check` spans lines 4-9 of inlined.c, `main` lines 11-19
+      val foreign = if (line < 10) listOf("x", "n") else listOf("c", "d")
+      assertTrue(foreign.none { Regex("""\b$it\b""").containsMatchIn(value) }) { witness }
+    }
+    assertTrue(verdictWithWitness("inlined", witness).contains("SafetyResult Safe"))
+  }
+
+  /**
+   * Bit-vector terms do not print as C with their meaning, so their conjuncts are left out. Not
+   * validated: the STABLE portfolio does not terminate on this unbounded loop.
+   */
+  @Test
+  fun `a SAFE run over bit-vectors still writes a correctness witness`() {
+    val witness = dssWitness("bitwise", "SEQUENTIAL")
+    assertTrue(witness.contains("entry_type: 'invariant_set'")) { witness }
+  }
+
   /** Each worker process only knows its own blocks, so the trace is stitched from all of them. */
   @Test
   fun `an UNSAFE run of the process executor writes a stitched violation witness`() {

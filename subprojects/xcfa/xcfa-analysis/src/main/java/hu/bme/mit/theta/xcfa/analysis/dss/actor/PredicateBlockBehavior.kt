@@ -157,8 +157,15 @@ class PredicateBlockBehavior(
    */
   fun storePrecondition(message: DssPostConditionMessage): Boolean {
     val received = message.postconditions.map { Summary(it, message.precision) }
-    val stored = preconditions.put(message.senderId, received.toMutableList())
-    return stored == null || !statesEqual(received, stored)
+    val stored = preconditions[message.senderId]
+    if (stored != null && statesEqual(received, stored)) {
+      // The recorded witness states are keyed by the stored states, which the new ones only repeat
+      preconditions[message.senderId] =
+        stored.map { it.copy(precision = message.precision) }.toMutableList()
+      return false
+    }
+    preconditions[message.senderId] = received.toMutableList()
+    return true
   }
 
   /**
@@ -329,10 +336,15 @@ class PredicateBlockBehavior(
       )
     }
     val proof = result.asSafe().proof
+    // The entry's states are the preconditions, which the predecessors' exits already cover;
+    // a bounded checker's proof may say nothing about them, which would hide the others
+    val entry = extraction.entryLocation
+    val keepEntry = block.isRoot || entry.incomingEdges.any { it != extraction.preconditionEdge }
     invariantsByStart[start.state] =
       proof
         .getPartitions()
         .entries
+        .filter { (clone, _) -> keepEntry || clone != entry }
         .mapNotNull { (clone, states) -> extraction.originalLocations[clone]?.let { it to states } }
         .groupBy({ it.first }, { it.second })
         .mapValues { (_, states) -> states.flatten().map { it.toExpr() }.distinct() }
