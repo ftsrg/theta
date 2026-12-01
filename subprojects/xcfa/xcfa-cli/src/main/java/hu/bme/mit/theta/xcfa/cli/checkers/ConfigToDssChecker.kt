@@ -208,6 +208,8 @@ fun getDssChecker(
         reuseBlockPrecision = dssConfig.reuseBlockPrecision,
         checkerFallback = true,
         solverFactory = dssSolverFactory,
+        violationConditionMode = dssConfig.violationConditions,
+        knownPathSearch = dssConfig.knownPathSearch,
       )
       .also { behaviors[block.id] = it }
   }

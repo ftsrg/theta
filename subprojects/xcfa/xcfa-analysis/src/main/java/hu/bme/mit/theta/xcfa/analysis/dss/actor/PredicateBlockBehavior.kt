@@ -17,11 +17,15 @@ package hu.bme.mit.theta.xcfa.analysis.dss.actor
 
 import hu.bme.mit.theta.analysis.Trace
 import hu.bme.mit.theta.analysis.ptr.PtrState
+import hu.bme.mit.theta.core.decl.Decls.Param
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.model.BasicSubstitution
 import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.Exists
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.False
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Not
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Or
 import hu.bme.mit.theta.core.utils.ExprUtils
@@ -35,6 +39,8 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.CheckerFactory
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerRoster
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssPredicateOperators
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUndecidedQueryException
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.collectAssumePreds
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.collectPreds
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.combinePredPrecs
@@ -43,8 +49,11 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.computeViolationCondition
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.extractBlockXcfa
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.getPredPrec
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.hasInternalCycle
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.instantiateAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.packPostcondition
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.runWorkerConfig
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.tiedAuxVars
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.withoutAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.Block
 import hu.bme.mit.theta.xcfa.analysis.reverseMapping
 import hu.bme.mit.theta.xcfa.model.XCFA
@@ -60,6 +69,15 @@ const val DEFAULT_DSS_SOLVER = "Z3"
 /** The solver of the concurrent executor, which needs a thread-safe one. */
 const val CONCURRENT_DSS_SOLVER = "Z3:new"
 
+/**
+ * Experimental (`-Dtheta.dss.quantifiedExclusions=true`): a known error path whose condition cannot
+ * be freed of auxiliary variables is excluded by a quantified formula instead of failing the block.
+ */
+private val QUANTIFIED_EXCLUSIONS = java.lang.Boolean.getBoolean("theta.dss.quantifiedExclusions")
+
+/** How many instances of one known error path a block excludes before its verdict is unknown. */
+private const val MAX_PATH_INSTANCES = 16
+
 /** CPAchecker's `DssBlockAnalysis`, running a Theta checker on the extracted block. */
 class PredicateBlockBehavior(
   private val wholeProgram: XCFA,
@@ -71,6 +89,9 @@ class PredicateBlockBehavior(
   private val reuseBlockPrecision: Boolean = false,
   private val checkerFallback: Boolean = false,
   private val solverFactory: SolverFactory? = null,
+  private val violationConditionMode: DssViolationConditions = DssViolationConditions.ALL_PATHS,
+  /** Whether [newPathFrom] looks for another path when a run found known ones only. */
+  private val knownPathSearch: Boolean = true,
 ) : DssBlockBehavior {
 
   private val statistics = DssBlockStatistics()
@@ -84,7 +105,7 @@ class PredicateBlockBehavior(
     data class Safe(val postcondition: Expr<BoolType>, val precision: Set<Expr<BoolType>>) :
       RunResult
 
-    data class Unsafe(val path: PathViolation?) : RunResult
+    data class Unsafe(val paths: List<PathViolation>) : RunResult
   }
 
   private data class PathViolation(
@@ -93,9 +114,20 @@ class PredicateBlockBehavior(
     val edges: List<XcfaEdge>,
   )
 
-  private val usesPathViolations: Boolean by lazy { hasInternalCycle(block) }
+  /** No exact condition over all paths exists, so only per-path ones can be computed. */
+  private val hasCycle: Boolean by lazy { hasInternalCycle(block) }
+
+  private val usesPathViolations: Boolean by lazy {
+    violationConditionMode != DssViolationConditions.ALL_PATHS || hasCycle
+  }
 
   private val pathViolationsSoFar = linkedSetOf<Expr<BoolType>>()
+
+  /**
+   * Whether the last analysis found a new error path: then the block's other paths are still to be
+   * searched, also when the predecessor answers with an unchanged postcondition.
+   */
+  private var pathsPending = false
 
   private data class AnalysisResult(
     val summaries: List<Summary>,
@@ -116,6 +148,7 @@ class PredicateBlockBehavior(
 
   private val preconditions = LinkedHashMap<String, MutableList<Summary>>()
   private val violationConditions = LinkedHashMap<String, MutableList<Expr<BoolType>>>()
+
   private var containsViolationInsideBlock = false
 
   private val ownTargets: List<XcfaLocation> = block.locations.filter { it.error }
@@ -127,7 +160,7 @@ class PredicateBlockBehavior(
   override fun initialMessages(): Collection<DssMessage> = runInitialAnalysis()
 
   override fun onPostCondition(message: DssPostConditionMessage): Collection<DssMessage> =
-    if (storePrecondition(message)) analyzePrecondition() else emptyList()
+    if (storePrecondition(message) || pathsPending) analyzePrecondition() else emptyList()
 
   override fun onViolationCondition(message: DssViolationConditionMessage): Collection<DssMessage> =
     if (storeViolationCondition(message)) analyzeViolationCondition(message.senderId)
@@ -146,10 +179,13 @@ class PredicateBlockBehavior(
         else reportPostconditions(listOf(Summary(result.postcondition, result.precision)))
       is RunResult.Unsafe -> {
         containsViolationInsideBlock = true
-        result.path?.let {
-          violationRecords += DssPathViolation(it.condition, it.edges, false, emptyList())
-          reportViolationCondition(accumulatePathViolations(listOf(it.condition)))
-        } ?: reportViolationConditions(targetsOfOwnViolations())
+        if (result.paths.isEmpty()) reportViolationConditions(targetsOfOwnViolations())
+        else {
+          result.paths.forEach {
+            violationRecords += DssPathViolation(it.condition, it.edges, false, emptyList())
+          }
+          reportViolationCondition(accumulatePathViolations(result.paths.map { it.condition }))
+        }
       }
     }
   }
@@ -269,21 +305,25 @@ class PredicateBlockBehavior(
           targetReached = true
           // Never suppressed: the predecessor replaces its stored condition with every new one
           if (violations.isNotEmpty()) reportReceivedViolations = true
-          result.path?.let {
-            pathViolations += it.condition
+          for (path in newPathsOf(startState, result, violationCondition)) {
+            if (path.condition in pathViolations) continue
+            pathViolations += path.condition
             violationRecords +=
               DssPathViolation(
-                it.condition,
-                it.edges,
-                it.reachedReceivedViolation,
-                if (it.reachedReceivedViolation) received else emptyList(),
+                path.condition,
+                path.edges,
+                path.reachedReceivedViolation,
+                if (path.reachedReceivedViolation) received else emptyList(),
               )
           }
         }
       }
     }
 
-    if (!targetReached) return AnalysisResult(summaries, null)
+    if (!targetReached) {
+      pathsPending = false
+      return AnalysisResult(summaries, null)
+    }
     if (usesPathViolations) {
       val condition = accumulatePathViolations(pathViolations)
       return AnalysisResult(summaries, condition)
@@ -318,6 +358,7 @@ class PredicateBlockBehavior(
     start: Summary,
     violationCondition: Expr<BoolType>?,
     keepSpecificationTargets: Boolean = true,
+    recordInvariants: Boolean = true,
   ): RunResult {
     statistics.analyses++
     val extraction =
@@ -340,28 +381,45 @@ class PredicateBlockBehavior(
       (result.prec.orElse(null) as? XcfaPrec<*>)?.let { ownPrecision += it.collectPreds() }
     }
     if (result.isUnsafe) {
-      return RunResult.Unsafe(
-        if (usesPathViolations) pathViolation(result.asUnsafe().cex, extraction) else null
-      )
+      if (!usesPathViolations) return RunResult.Unsafe(emptyList())
+      return RunResult.Unsafe(listOf(pathViolation(result.asUnsafe().cex, extraction)))
     }
     val proof = result.asSafe().proof
-    // The entry's states are the preconditions, which the predecessors' exits already cover;
-    // a bounded checker's proof may say nothing about them, which would hide the others
-    val entry = extraction.entryLocation
-    val keepEntry = block.isRoot || entry.incomingEdges.any { it != extraction.preconditionEdge }
-    invariantsByStart[start.state] =
-      proof
-        .getPartitions()
-        .entries
-        .filter { (clone, _) -> keepEntry || clone != entry }
-        .mapNotNull { (clone, states) -> extraction.originalLocations[clone]?.let { it to states } }
-        .groupBy({ it.first }, { it.second })
-        .mapValues { (_, states) -> states.flatten().map { it.toExpr() }.distinct() }
+    if (recordInvariants) {
+      // The entry's states are the preconditions, which the predecessors' exits already cover;
+      // a bounded checker's proof may say nothing about them, which would hide the others
+      val entry = extraction.entryLocation
+      val keepEntry = block.isRoot || entry.incomingEdges.any { it != extraction.preconditionEdge }
+      invariantsByStart[start.state] =
+        proof
+          .getPartitions()
+          .entries
+          .filter { (clone, _) -> keepEntry || clone != entry }
+          .mapNotNull { (clone, states) ->
+            extraction.originalLocations[clone]?.let { it to states }
+          }
+          .groupBy({ it.first }, { it.second })
+          .mapValues { (_, states) -> states.flatten().map { it.toExpr() }.distinct() }
+    }
     val reached = proof.getPartitions().values.flatten().map { it.toExpr() }
     return RunResult.Safe(
       normalize(packPostcondition(result, extraction.exitLocation)),
       reached.collectPreds() + start.precision,
     )
+  }
+
+  /**
+   * The paths of [result] not known yet; if all of them are, paths from [start] outside all known
+   * ones ([newPathFrom]), unless [knownPathSearch] is off.
+   */
+  private fun newPathsOf(
+    start: Summary,
+    result: RunResult.Unsafe,
+    violationCondition: Expr<BoolType>?,
+  ): List<PathViolation> {
+    val fresh = result.paths.filter { it.condition !in pathViolationsSoFar }
+    if (fresh.isNotEmpty() || result.paths.isEmpty() || !knownPathSearch) return fresh
+    return newPathFrom(start, violationCondition)
   }
 
   private fun pathViolation(
@@ -403,10 +461,105 @@ class PredicateBlockBehavior(
     return PathViolation(condition, actions.last().isOn(extraction.violationConditionEdge), edges)
   }
 
+  /**
+   * Paths from [start] outside all known ones (none if there is none), for a run that found known
+   * paths only. A run yields few paths, and its predecessors may refute every path sent so far, so
+   * a known path must not hide the others; [pathsPending] makes the block look again.
+   */
+  private fun newPathFrom(
+    start: Summary,
+    violationCondition: Expr<BoolType>?,
+  ): List<PathViolation> {
+    repeat(MAX_PATH_INSTANCES) {
+      val exclusions = pathViolationsSoFar.flatMap { exclusionsOf(it, start.state) }
+      val outside = start.copy(state = And(start.state, Not(Or(exclusions))))
+      val next =
+        (run(outside, violationCondition, recordInvariants = false) as? RunResult.Unsafe)?.paths
+          ?: return emptyList()
+      val fresh = next.filter { it.condition !in pathViolationsSoFar }
+      if (fresh.isNotEmpty()) return fresh
+      // Only an instantiated exclusion leaves states of a known path in: exclude more of them
+      for (path in next) {
+        check(path.condition in pathInstances) {
+          "Block ${block.id}: an excluded error path recurred: ${path.condition}"
+        }
+        addInstance(path.condition, outside.state)
+      }
+    }
+    throw DssUndecidedQueryException(
+      IllegalStateException(
+        "Block ${block.id}: a known error path still recurs after $MAX_PATH_INSTANCES instances " +
+          "of its nondeterministic values were excluded"
+      )
+    )
+  }
+
+  /**
+   * Instances of the path violation conditions that [withoutAuxVars] cannot free of auxiliary
+   * variables, each with concrete values for the tied ones (see [addInstance]).
+   */
+  private val pathInstances = HashMap<Expr<BoolType>, MutableList<Expr<BoolType>>>()
+
+  /**
+   * What to exclude of known path [condition]'s states: the condition itself, freed of auxiliary
+   * variables, if that is exact; else its instances so far, at least one (from [start]).
+   */
+  private fun exclusionsOf(condition: Expr<BoolType>, start: Expr<BoolType>): List<Expr<BoolType>> {
+    pathInstances[condition]?.let {
+      return it
+    }
+    withoutAuxVars(condition, operators::uniqueValue) { !operators.isUnsat(it) }
+      ?.let {
+        return listOf(it)
+      }
+    if (QUANTIFIED_EXCLUSIONS) return listOf(existentialClosure(condition))
+    addInstance(condition, start)
+    return pathInstances.getValue(condition)
+  }
+
+  /**
+   * Adds an instance of [condition]: its tied auxiliary variables (`exists a. P(a)`) take their
+   * values in a model of [context] && [condition], giving `P(v)`. `P(v)` implies `exists a. P(a)`,
+   * so excluding it excludes only states of the known path, never those of another one, and a model
+   * in which the path recurs yields the next instance. Unsatisfiable: the path has no state left.
+   */
+  private fun addInstance(condition: Expr<BoolType>, context: Expr<BoolType>) {
+    statistics.pathInstances++
+    val tied = tiedAuxVars(condition)
+    val values = operators.modelOf(And(context, condition), tied)
+    val instance =
+      if (values == null) False()
+      else
+        checkNotNull(
+          withoutAuxVars(instantiateAuxVars(condition, values), operators::uniqueValue) {
+            !operators.isUnsat(it)
+          }
+        ) {
+          "Block ${block.id}: an instance of a path violation condition still ties auxiliary " +
+            "variables to program variables: $condition with $values"
+        }
+    pathInstances.getOrPut(condition) { mutableListOf() } += instance
+  }
+
+  /**
+   * [condition] with its auxiliary variables bound by an explicit `exists`, which they implicitly
+   * are; negated, it excludes the path for every value of them. Experimental: the block checker and
+   * the DSS solver then get quantified formulas (only Z3 takes them).
+   */
+  private fun existentialClosure(condition: Expr<BoolType>): Expr<BoolType> {
+    val aux = DssAuxVars.collectVars(condition)
+    val params = aux.map { Param("${it.name}_q", it.type) }
+    val substitution = BasicSubstitution.builder()
+    aux.zip(params).forEach { (decl, param) -> substitution.put(decl, param.ref) }
+    return Exists(params, substitution.build().apply(condition))
+  }
+
   /** Predecessors keep only the last condition per sender, so refuted paths must stay in. */
   private fun accumulatePathViolations(new: Collection<Expr<BoolType>>): Expr<BoolType>? {
+    val fresh = new.distinct().filter { it !in pathViolationsSoFar }
+    pathViolationsSoFar += fresh
+    pathsPending = !block.isRoot && fresh.isNotEmpty()
     if (new.isEmpty()) return null
-    pathViolationsSoFar += new
     return Or(pathViolationsSoFar)
   }
 

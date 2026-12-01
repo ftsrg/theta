@@ -20,6 +20,7 @@ import hu.bme.mit.theta.analysis.expr.refinement.*
 import hu.bme.mit.theta.analysis.pred.*
 import hu.bme.mit.theta.analysis.ptr.*
 import hu.bme.mit.theta.xcfa.analysis.*
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
 import hu.bme.mit.theta.xcfa.analysis.por.*
 import kotlinx.serialization.Serializable
 
@@ -110,6 +111,27 @@ data class DssConfig(
       "Also start every CEGAR block analysis with the predicates of the block's earlier analyses",
   )
   var reuseBlockPrecision: Boolean = false,
+  @Parameter(
+    names = ["--dss-violation-conditions"],
+    hidden = true,
+    description =
+      "How a block builds the violation conditions it sends: ALL_PATHS (one exact condition over " +
+        "all of its paths; blocks with a cycle use PATHS) or PATHS (one per error path found, " +
+        "accumulated, as CPAchecker's paper version) or GRAPH_PATHS (PATHS with one condition " +
+        "per feasible target of a CEGAR block checker's reachability graph)",
+  )
+  var violationConditions: DssViolationConditions = DssViolationConditions.ALL_PATHS,
+  @Parameter(
+    names = ["--dss-known-path-search"],
+    hidden = true,
+    description =
+      "With per-path violation conditions, rerun a block whose run found only known error paths " +
+        "with those paths excluded, to find another one. CPAchecker has no such search; without " +
+        "it, a block whose runs keep finding refuted paths sends nothing new, so its other error " +
+        "paths can be missed (a SAFE verdict may be unsound)",
+    arity = 1,
+  )
+  var knownPathSearch: Boolean = true,
   @Parameter(names = ["--dss-worker-port"], hidden = true) var workerPort: Int = 0,
   @Parameter(names = ["--dss-worker-index"], hidden = true) var workerIndex: Int = 0,
   @Parameter(names = ["--dss-worker-blocks"], hidden = true)

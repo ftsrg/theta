@@ -72,6 +72,10 @@ class XcfaCliDssTest {
           listOf("--dss-checker-backends", "CEGAR,BMC", "--dss-checker-selection", "ROUND_ROBIN"),
           listOf("--dss-checker-backends", "KIND"),
           listOf("--dss-checker-backends", "BMC"),
+          listOf("--dss-violation-conditions", "PATHS"),
+          listOf("--dss-violation-conditions", "PATHS", "--dss-executor", "PROCESS"),
+          listOf("--dss-violation-conditions", "PATHS", "--dss-checker-backends", "KIND,CEGAR"),
+          listOf("--dss-violation-conditions", "PATHS", "--dss-known-path-search", "false"),
         )
         .flatMap { o -> listOf("safe", "unsafe").map { Arguments.of(o, it) } }
         .stream()
@@ -85,6 +89,24 @@ class XcfaCliDssTest {
   fun `every decomposition gives the right verdict`(decomposition: String, program: String) {
     assertTrue(
       dssVerdict(program, "--dss-decomposition", decomposition).contains(expected(program))
+    )
+  }
+
+  @ParameterizedTest(name = "{0} on {1}")
+  @MethodSource("decompositions")
+  fun `every decomposition gives the right verdict with per-path violation conditions`(
+    decomposition: String,
+    program: String,
+  ) {
+    assertTrue(
+      dssVerdict(
+          program,
+          "--dss-decomposition",
+          decomposition,
+          "--dss-violation-conditions",
+          "PATHS",
+        )
+        .contains(expected(program))
     )
   }
 

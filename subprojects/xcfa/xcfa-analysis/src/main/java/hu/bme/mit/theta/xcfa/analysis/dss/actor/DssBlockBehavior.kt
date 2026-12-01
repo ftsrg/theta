@@ -36,6 +36,7 @@ class DssBlockStatistics {
   var violationConditionsReceived = 0
   var violationConditionsSent = 0
   var largestViolationCondition = 0
+  var pathInstances = 0
 
   fun toMap(): Map<String, String> =
     linkedMapOf(
@@ -43,6 +44,7 @@ class DssBlockStatistics {
         "vcReceived" to violationConditionsReceived,
         "vcSent" to violationConditionsSent,
         "vcMaxAtoms" to largestViolationCondition,
+        "pathInstances" to pathInstances,
       )
       .mapValues { it.value.toString() }
 }

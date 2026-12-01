@@ -22,12 +22,19 @@ import hu.bme.mit.theta.core.model.ImmutableValuation
 import hu.bme.mit.theta.core.model.Valuation
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.abstracttype.EqExpr
+import hu.bme.mit.theta.core.type.anytype.RefExpr
+import hu.bme.mit.theta.core.type.arraytype.ArrayEqExpr
 import hu.bme.mit.theta.core.type.booltype.AndExpr
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.False
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.type.booltype.IffExpr
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Or
+import hu.bme.mit.theta.core.type.bvtype.BvEqExpr
+import hu.bme.mit.theta.core.type.inttype.IntEqExpr
+import hu.bme.mit.theta.core.type.rattype.RatEqExpr
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.core.utils.PathUtils
 import hu.bme.mit.theta.core.utils.WpState
@@ -81,6 +88,22 @@ object DssAuxVars {
     vars.forEachIndexed { index, decl -> substitution.put(decl, get(index, decl.type).ref) }
     return substitution.build().apply(expr)
   }
+}
+
+/** How a block builds the violation conditions it sends (`--dss-violation-conditions`). */
+enum class DssViolationConditions {
+  /**
+   * One exact condition over all of the block's paths to its targets ([computeViolationCondition]);
+   * blocks with an internal cycle, which have none, fall back to [PATHS].
+   */
+  ALL_PATHS,
+  /**
+   * One condition per error path a run finds, along that path only, accumulated as a disjunction
+   * ([computePathViolationCondition]); further paths come from later runs. As CPAchecker's paper
+   * version does (`DistributedPredicateCPA.computeVerificationCondition` on one ARG path per
+   * target).
+   */
+  PATHS,
 }
 
 /** CPAchecker's `ViolationConditionOperator`: the weakest precondition of reaching [targets]. */
@@ -263,4 +286,125 @@ private fun or(disjuncts: List<Expr<BoolType>>): Expr<BoolType> {
       }
     }
   return Or(factored)
+}
+
+/**
+ * A condition without auxiliary variables equivalent to [condition], or null. Conjuncts over
+ * auxiliary variables only are dropped if satisfiable, else the condition is false.
+ *
+ * An auxiliary variable tied to program variables is eliminated if the conjuncts over it alone
+ * force a single value: [uniqueValue] returns that value of the variable under the constraint (null
+ * if there is none or more than one), and `exists a. a == v && P(a)` is `P(v)`. Typical: a havoced
+ * object base `b <= p && p - b < size[b]` for a constant address `p` and a constant size table.
+ */
+fun withoutAuxVars(
+  condition: Expr<BoolType>,
+  uniqueValue: ((VarDecl<*>, Expr<BoolType>) -> Expr<*>?)? = null,
+  isSatisfiable: (Expr<BoolType>) -> Boolean,
+): Expr<BoolType>? {
+  fun conjuncts(expr: Expr<BoolType>): List<Expr<BoolType>> =
+    if (expr is AndExpr) expr.ops.flatMap(::conjuncts) else listOf(expr)
+  var current = substituteAuxDefinitions(conjuncts(condition))
+  eliminate@ while (true) {
+    val kept = mutableListOf<Expr<BoolType>>()
+    for ((vars, exprs) in auxComponents(current)) {
+      when {
+        vars.none(DssAuxVars::isAux) -> kept += exprs
+        vars.any { !DssAuxVars.isAux(it) } -> {
+          val (aux, value) =
+            uniqueValue?.let { unique ->
+              vars.filter(DssAuxVars::isAux).firstNotNullOfOrNull { aux ->
+                val own = current.filter { ExprUtils.getVars(it) == setOf(aux) }
+                if (own.isEmpty()) null else unique(aux, And(own))?.let { aux to it }
+              }
+            } ?: return null
+          val substitution = BasicSubstitution.builder().put(aux, value).build()
+          current =
+            substituteAuxDefinitions(
+              current.map { ExprUtils.simplify(substitution.apply(it)) }.flatMap(::conjuncts)
+            )
+          continue@eliminate
+        }
+        !isSatisfiable(And(exprs)) -> return False()
+      }
+    }
+    return And(kept)
+  }
+}
+
+/**
+ * The auxiliary variables of [condition] that [withoutAuxVars] may fail on: those sharing a
+ * conjunct group with program variables once the definitions `a == t` are substituted.
+ */
+fun tiedAuxVars(condition: Expr<BoolType>): Set<VarDecl<*>> {
+  fun conjuncts(expr: Expr<BoolType>): List<Expr<BoolType>> =
+    if (expr is AndExpr) expr.ops.flatMap(::conjuncts) else listOf(expr)
+  return auxComponents(substituteAuxDefinitions(conjuncts(condition)))
+    .filter { (vars, _) -> vars.any { !DssAuxVars.isAux(it) } }
+    .flatMapTo(linkedSetOf()) { (vars, _) -> vars.filter(DssAuxVars::isAux) }
+}
+
+/**
+ * [condition] with [values] for some of its auxiliary variables. As they are existential, the
+ * result implies [condition]: excluding it excludes a part of the states [condition] describes.
+ */
+fun instantiateAuxVars(
+  condition: Expr<BoolType>,
+  values: Map<VarDecl<*>, Expr<*>>,
+): Expr<BoolType> {
+  require(values.keys.all(DssAuxVars::isAux)) { "Only auxiliary variables are instantiated" }
+  val substitution = BasicSubstitution.builder()
+  values.forEach { (decl, value) -> substitution.put(decl, value) }
+  return ExprUtils.simplify(substitution.build().apply(condition))
+}
+
+/** [conjuncts] grouped by shared auxiliary variables, with the variables of each group. */
+private fun auxComponents(
+  conjuncts: List<Expr<BoolType>>
+): List<Pair<Set<VarDecl<*>>, List<Expr<BoolType>>>> {
+  val components = mutableListOf<Pair<MutableSet<VarDecl<*>>, MutableList<Expr<BoolType>>>>()
+  for (conjunct in conjuncts) {
+    val vars = ExprUtils.getVars(conjunct).toMutableSet()
+    val linked =
+      components.filter { (other, _) -> vars.any { it in other && DssAuxVars.isAux(it) } }
+    components.removeAll(linked)
+    val exprs = linked.flatMap { it.second }.toMutableList().apply { add(conjunct) }
+    linked.forEach { vars.addAll(it.first) }
+    components += vars to exprs
+  }
+  return components
+}
+
+/**
+ * [conjuncts] with each definition `a == t` of an auxiliary variable substituted, as `exists a. a
+ * == t && P(a)` is `P(t)`. Only exact equalities count: an IEEE `fp.eq` is none.
+ */
+private fun substituteAuxDefinitions(conjuncts: List<Expr<BoolType>>): List<Expr<BoolType>> {
+  var current = conjuncts
+  while (true) {
+    val (definition, aux, value) =
+      current.firstNotNullOfOrNull { conjunct ->
+        auxDefinition(conjunct)?.let { (aux, value) -> Triple(conjunct, aux, value) }
+      } ?: return current
+    val substitution = BasicSubstitution.builder().put(aux, value).build()
+    current = current.filter { it !== definition }.map { substitution.apply(it) }
+  }
+}
+
+private fun auxDefinition(conjunct: Expr<BoolType>): Pair<VarDecl<*>, Expr<*>>? {
+  val equality =
+    when (conjunct) {
+      is IntEqExpr,
+      is RatEqExpr,
+      is BvEqExpr,
+      is IffExpr,
+      is ArrayEqExpr<*, *> -> conjunct as EqExpr<*>
+      else -> return null
+    }
+  for ((side, other) in
+    listOf(equality.leftOp to equality.rightOp, equality.rightOp to equality.leftOp)) {
+    val decl = (side as? RefExpr<*>)?.decl as? VarDecl<*> ?: continue
+    if (DssAuxVars.isAux(decl) && decl !in ExprUtils.getVars(other)) return decl to other
+  }
+  return null
 }
