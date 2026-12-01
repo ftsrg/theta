@@ -52,6 +52,7 @@ import hu.bme.mit.theta.xcfa.model.XcfaEdge
 import hu.bme.mit.theta.xcfa.model.XcfaLocation
 import hu.bme.mit.theta.xcfa.model.XcfaProcedure
 import hu.bme.mit.theta.xcfa.passes.changeVars
+import hu.bme.mit.theta.xcfa.utils.collectVars
 
 /** Legacy Z3: its interpolation handles C integer arithmetic, but it is not thread-safe. */
 const val DEFAULT_DSS_SOLVER = "Z3"
@@ -254,7 +255,11 @@ class PredicateBlockBehavior(
           if (!discardSummary) {
             val summary =
               run(startState, violationCondition = null, keepSpecificationTargets = false)
-            if (summary is RunResult.Safe && summary.postcondition != False()) {
+            // Dropping these states would leave reachable exit states out of the postcondition
+            check(summary is RunResult.Safe) {
+              "Block ${block.id}: the run without targets reached an error location: $summary"
+            }
+            if (summary.postcondition != False()) {
               summaries += Summary(summary.postcondition, summary.precision)
             }
           }
@@ -370,12 +375,18 @@ class PredicateBlockBehavior(
     fun XcfaAction.isOn(edge: XcfaEdge?) =
       edge != null && source == edge.source && target == edge.target
     val path = actions.drop(actions.indexOfFirst { it.isOn(extraction.preconditionEdge) } + 1)
-    val condition = computePathViolationCondition(path.map { it.label.changeVars(originalOf) })
+    val labels = path.map { it.label.changeVars(originalOf) }
+    // Checked on the path, not the condition: the wp turns a havoc into an aux variable, so a
+    // checker-local variable (a memory array a pass havocs at the block's start) would vanish
     val unknown =
-      ExprUtils.getVars(condition).filterNot { it in programVars || DssAuxVars.isAux(it) }
+      labels
+        .flatMap { it.collectVars() }
+        .distinct()
+        .filterNot { it in programVars || DssAuxVars.isAux(it) }
     check(unknown.isEmpty()) {
-      "Block ${block.id}: path violation condition over unknown variables $unknown: $condition"
+      "Block ${block.id}: error path over variables outside the program $unknown: $labels"
     }
+    val condition = computePathViolationCondition(labels)
     val clonesByEnds = extraction.originalEdges.keys.groupBy { it.source to it.target }
     val edges =
       path.mapNotNull { action ->

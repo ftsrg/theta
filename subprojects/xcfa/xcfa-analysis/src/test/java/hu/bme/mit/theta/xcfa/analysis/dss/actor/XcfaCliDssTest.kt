@@ -39,6 +39,17 @@ import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.MethodSource
 import org.junit.jupiter.params.provider.ValueSource
 
+/** The decomposition and block checkers the heap programs run with. */
+private val HEAP_SETTINGS =
+  arrayOf(
+    "--dss-decomposition",
+    "MIN_CUT_ABSORB_SELF_LOOPS",
+    "--dss-checker-backends",
+    "KIND,CEGAR",
+    "--dss-checker-selection",
+    "PRIORITY",
+  )
+
 class XcfaCliDssTest {
 
   companion object {
@@ -179,6 +190,28 @@ class XcfaCliDssTest {
     assertTrue(witness.contains("\\result == 3")) { witness }
     assertTrue(witness.contains("type: 'target'")) { witness }
     assertTrue(verdictWithWitness("loop_unsafe", witness).contains("SafetyResult Unsafe"))
+  }
+
+  /**
+   * The memory is converted to arrays once, before the decomposition, so every block shares them.
+   * Converted per block, a bounded checker's memory pass havocked the heap at the start of the loop
+   * block, and as an aux variable in the condition that heap let the root reach it from any state
+   * (a wrong UNSAFE).
+   */
+  @Test
+  fun `blocks share the memory arrays, so a heap program is proven safe`() {
+    val (output, thrown) = runDss("heap_list", *HEAP_SETTINGS)
+    if (thrown != null) throw AssertionError(output, thrown)
+    assertTrue(!output.contains("variables outside the program")) { output }
+    val verdict = output.lines().lastOrNull { it.contains("SafetyResult") }.orEmpty()
+    assertTrue(verdict.contains("SafetyResult Safe")) { verdict }
+  }
+
+  /** A heap over-read found through memory safety, which DSS checks as an error location. */
+  @Test
+  fun `a heap over-read is UNSAFE for valid-memsafety`() {
+    val verdict = dssVerdict("heap_oob", *HEAP_SETTINGS, property = "valid-memsafety")
+    assertTrue(verdict.contains("SafetyResult Unsafe")) { verdict }
   }
 
   /** The verdict line of a DSS run on [program] against `<property>.prp`. */

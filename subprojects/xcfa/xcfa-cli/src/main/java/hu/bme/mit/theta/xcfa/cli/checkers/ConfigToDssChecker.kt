@@ -90,6 +90,10 @@ import hu.bme.mit.theta.xcfa.cli.params.getDefaultPredCegarConfig
 import hu.bme.mit.theta.xcfa.cli.params.toJson
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
+import hu.bme.mit.theta.xcfa.model.optimizeFurther
+import hu.bme.mit.theta.xcfa.passes.ProcedurePassManager
+import hu.bme.mit.theta.xcfa.passes.memory.DereferenceToArrayPass
+import hu.bme.mit.theta.xcfa.utils.dereferences
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -108,15 +112,32 @@ fun checkDssSupports(property: XcfaProperty) =
       "${property.verifiedProperty} (input property ${property.inputProperty})"
   }
 
+/**
+ * [xcfa] with its dereferences turned into the memory arrays of [DereferenceToArrayPass], once for
+ * the whole program and before the decomposition. The arrays are then ordinary global variables,
+ * shared by every block: the root block's init edge havocs (or zeroes) them, and every other block
+ * reads them through its precondition. Left to the block checkers, every block got arrays of its
+ * own, havoced at its entry, so its violation condition held for some memory rather than for the
+ * program's. Workers come through [getDssChecker] too, so their arrays have the same names.
+ */
+internal fun withSharedMemory(xcfa: XCFA): XCFA {
+  val converted = xcfa.optimizeFurther(ProcedurePassManager(listOf(DereferenceToArrayPass())))
+  check(converted.procedures.none { p -> p.edges.any { it.label.dereferences.isNotEmpty() } }) {
+    "DSS: dereferences left after DereferenceToArrayPass"
+  }
+  return converted
+}
+
 /** `--backend DSS`: distributed summary synthesis (`xcfa-analysis's dss/README.md`). */
 fun getDssChecker(
-  xcfa: XCFA,
+  inputXcfa: XCFA,
   mcm: MCM,
   config: XcfaConfig<*, *>,
   parseContext: ParseContext,
   logger: Logger,
 ): SafetyChecker<Proof, Cex, XcfaPrec<*>> = SafetyChecker { _ ->
   val dssConfig = config.backendConfig.specConfig as DssConfig
+  val xcfa = withSharedMemory(inputXcfa)
   checkDssSupports(config.inputConfig.property)
   val procedure =
     (if (xcfa.isInlined) xcfa.initProcedures.singleOrNull()?.first
@@ -245,12 +266,17 @@ fun getDssChecker(
             .mapNotNull { global -> global.initValue?.let { global.wrappedVar to it } }
             .toMap()
         )
-      val path = stitchViolationPath(blockGraph, witnesses, initial, dssSolverFactory, logger)
-      val trace = violationTrace(xcfa, procedure.initLoc, path.orEmpty(), initial)
+      // Without a program path the UNSAFE rests on block conditions alone, so it is not reported
+      val path =
+        stitchViolationPath(blockGraph, witnesses, initial, dssSolverFactory, logger)
+          ?: return@SafetyChecker SafetyResult.unknown()
+      val trace = violationTrace(xcfa, procedure.initLoc, path, initial)
       SafetyResult.unsafe(trace, EmptyProof.getInstance())
     }
   }
 }
+
+private const val STITCH_TRACE_LINES = 8
 
 private fun stitchViolationPath(
   blockGraph: BlockGraph,
@@ -263,10 +289,14 @@ private fun stitchViolationPath(
     withSolverConstructionLock { solverFactory.createSolver() }
       .use { solver -> stitchViolationPath(blockGraph, witnesses, initial, solver) }
       .also {
-        if (it == null) logger.write(Logger.Level.INFO, "DSS: no violation path to stitch\n")
+        if (it == null) logger.write(Logger.Level.RESULT, "DSS: no violation path to stitch\n")
       }
   } catch (e: Exception) {
-    logger.write(Logger.Level.INFO, "DSS: stitching the violation path failed: %s\n", e)
+    logger.write(
+      Logger.Level.RESULT,
+      "DSS: stitching the violation path failed: %s\n",
+      e.stackTraceToString().lines().take(STITCH_TRACE_LINES).joinToString("\n"),
+    )
     null
   }
 
