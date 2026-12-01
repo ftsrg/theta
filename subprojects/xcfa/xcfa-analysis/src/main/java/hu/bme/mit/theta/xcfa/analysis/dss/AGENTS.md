@@ -12,6 +12,8 @@ message-passing network with its executors. The `--backend DSS` wiring lives in 
   `xcfa-cli`, as Sonar only counts a module's own tests towards its coverage.
 - End-to-end verdicts are one table in `DssVerdictTest`, run with `runDssActorsSequentially` (legacy
   Z3 is not thread-safe). Keep its loop bounds small: DSS unrolls a loop up to the violation.
+- Run `DssVerdictTest`'s methods in separate Gradle invocations: its JVM's native memory grows by
+  about 1 GB per 10 s and the whole class needs over 16 GB.
 
 ## Invariants
 - Checkers are injected factories (`(XCFA) -> XcfaChecker`); this package never builds one itself.
@@ -39,5 +41,6 @@ message-passing network with its executors. The `--backend DSS` wiring lives in 
 - New label kind in a block: violation conditions come from `WpState.wep` on `label.toStmt()`;
   allow the label in `checkSupported` (`ViolationConditions.kt`) only if `toStmt` is exact, and add
   a case in `BlockAnalysisPrimitivesTest`.
-- New `--dss-*` option: `DssConfig.kt` in `xcfa-cli`, wired in `ConfigToDssChecker.kt`; add it to
-  `README.md` here and `XcfaCliDssTest`.
+- New `--dss-*` option: `DssConfig.kt` in `xcfa-cli`, wired in `ConfigToDssChecker.kt`, with a
+  case in `XcfaCliDssTest`. Keep it `hidden = true` until it is stable (master keeps few public
+  options); only public ones go into `README.md`'s table.

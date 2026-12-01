@@ -66,7 +66,7 @@ class XcfaCliDssTest {
           listOf("--output", "ALL"),
           listOf("--dss-reset-precision"),
           listOf("--dss-reuse-block-precision"),
-          listOf("--dss-global-predicate-pool", "false"),
+          listOf("--dss-global-predicate-pool", "true"),
           listOf("--dss-checker-backends", "CEGAR,KIND", "--dss-checker-selection", "PRIORITY"),
           listOf("--dss-checker-backends", "CEGAR,KIND", "--dss-checker-selection", "FASTEST"),
           listOf("--dss-checker-backends", "CEGAR,BMC", "--dss-checker-selection", "ROUND_ROBIN"),
