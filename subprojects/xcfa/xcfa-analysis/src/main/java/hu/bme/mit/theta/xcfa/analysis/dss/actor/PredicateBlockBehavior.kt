@@ -16,6 +16,8 @@
 package hu.bme.mit.theta.xcfa.analysis.dss.actor
 
 import hu.bme.mit.theta.analysis.Trace
+import hu.bme.mit.theta.analysis.algorithm.arg.ArgNode
+import hu.bme.mit.theta.analysis.algorithm.arg.ArgTrace
 import hu.bme.mit.theta.analysis.ptr.PtrState
 import hu.bme.mit.theta.core.decl.Decls.Param
 import hu.bme.mit.theta.core.decl.VarDecl
@@ -39,6 +41,7 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.CheckerFactory
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerRoster
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssPredicateOperators
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssTreeAbstraction
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUndecidedQueryException
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.collectAssumePreds
@@ -51,10 +54,12 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.getPredPrec
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.hasInternalCycle
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.instantiateAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.packPostcondition
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.packTreePostcondition
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.runWorkerConfig
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.tiedAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.withoutAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.Block
+import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.analysis.reverseMapping
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
@@ -89,6 +94,9 @@ class PredicateBlockBehavior(
   private val reuseBlockPrecision: Boolean = false,
   private val checkerFallback: Boolean = false,
   private val solverFactory: SolverFactory? = null,
+  private val treePostcondition: Boolean = false,
+  private val treeExitPaths: Boolean = false,
+  private val treeAbstraction: DssTreeAbstraction = DssTreeAbstraction.CARTESIAN,
   private val violationConditionMode: DssViolationConditions = DssViolationConditions.ALL_PATHS,
   /** Whether [newPathFrom] looks for another path when a run found known ones only. */
   private val knownPathSearch: Boolean = true,
@@ -105,6 +113,7 @@ class PredicateBlockBehavior(
     data class Safe(val postcondition: Expr<BoolType>, val precision: Set<Expr<BoolType>>) :
       RunResult
 
+    /** [paths]: the counterexample's first, then the graph's other ones (GRAPH_PATHS). */
     data class Unsafe(val paths: List<PathViolation>) : RunResult
   }
 
@@ -382,7 +391,11 @@ class PredicateBlockBehavior(
     }
     if (result.isUnsafe) {
       if (!usesPathViolations) return RunResult.Unsafe(emptyList())
-      return RunResult.Unsafe(listOf(pathViolation(result.asUnsafe().cex, extraction)))
+      val cexPath = pathViolation(result.asUnsafe().cex, extraction)
+      val others =
+        if (violationConditionMode != DssViolationConditions.GRAPH_PATHS) emptyList()
+        else graphPaths(result.asUnsafe().proof, extraction, start)
+      return RunResult.Unsafe((listOf(cexPath) + others).distinctBy { it.condition })
     }
     val proof = result.asSafe().proof
     if (recordInvariants) {
@@ -402,10 +415,69 @@ class PredicateBlockBehavior(
           .mapValues { (_, states) -> states.flatten().map { it.toExpr() }.distinct() }
     }
     val reached = proof.getPartitions().values.flatten().map { it.toExpr() }
-    return RunResult.Safe(
-      normalize(packPostcondition(result, extraction.exitLocation)),
-      reached.collectPreds() + start.precision,
-    )
+    val precision = reached.collectPreds() + start.precision
+    val postcondition =
+      treePostconditionOf(proof, extraction.exitLocation, precision)
+        ?: packPostcondition(result, extraction.exitLocation)
+    return RunResult.Safe(normalize(postcondition), precision)
+  }
+
+  /**
+   * With [treePostcondition], the postcondition from the paths of a CEGAR checker's tree; null
+   * without a tree, or if a query fails (the plain postcondition is just as sound).
+   */
+  private fun treePostconditionOf(
+    proof: LocationInvariants,
+    exit: XcfaLocation,
+    precision: Set<Expr<BoolType>>,
+  ): Expr<BoolType>? {
+    if (!treePostcondition || proof.tree == null) return null
+    return try {
+      packTreePostcondition(
+          proof,
+          exit,
+          precision,
+          solverFactory ?: SolverManager.resolveSolverFactory(DEFAULT_DSS_SOLVER),
+          exactExits = treeExitPaths,
+          abstraction = treeAbstraction,
+        )
+        ?.also { statistics.treePostconditions++ }
+    } catch (e: InterruptedException) {
+      throw e
+    } catch (e: Exception) {
+      statistics.treePostconditionFailures++
+      null
+    }
+  }
+
+  /**
+   * GRAPH_PATHS: the error paths to the other target nodes of the checker's graph that are feasible
+   * from [start]. Abstract paths, which the checker has not refined yet, may be spurious; the exact
+   * path condition then contradicts the start state. A covered target node still ends its own path
+   * (the second path into an error location is covered by the first); below a covered node, the
+   * graph has no paths.
+   */
+  @Suppress("UNCHECKED_CAST")
+  private fun graphPaths(
+    proof: LocationInvariants,
+    extraction: BlockXcfaExtraction,
+    start: Summary,
+  ): List<PathViolation> {
+    val tree = proof.tree ?: return emptyList()
+    val precondition = start.state
+    return tree.nodes
+      .filter { node -> node.isTarget && node.properAncestors().noneMatch { it.isSubsumed } }
+      .mapNotNull { node ->
+        val trace = ArgTrace.to(node as ArgNode<XcfaState<PtrState<*>>, XcfaAction>).toTrace()
+        val path = pathViolation(trace, extraction)
+        if (operators.isUnsat(And(precondition, path.condition))) {
+          statistics.graphPathsInfeasible++
+          null
+        } else {
+          statistics.graphPaths++
+          path
+        }
+      }
   }
 
   /**

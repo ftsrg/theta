@@ -72,10 +72,54 @@ class XcfaCliDssTest {
           listOf("--dss-checker-backends", "CEGAR,BMC", "--dss-checker-selection", "ROUND_ROBIN"),
           listOf("--dss-checker-backends", "KIND"),
           listOf("--dss-checker-backends", "BMC"),
+          listOf("--dss-tree-postcondition"),
+          listOf("--dss-tree-postcondition", "--dss-decomposition", "MIN_CUT_ABSORB_SELF_LOOPS"),
+          listOf("--dss-tree-postcondition", "--dss-executor", "PROCESS"),
+          listOf("--dss-tree-postcondition", "--dss-tree-exit-paths"),
+          listOf("--dss-cegar-domain", "PRED_BOOL"),
           listOf("--dss-violation-conditions", "PATHS"),
           listOf("--dss-violation-conditions", "PATHS", "--dss-executor", "PROCESS"),
           listOf("--dss-violation-conditions", "PATHS", "--dss-checker-backends", "KIND,CEGAR"),
+          listOf("--dss-tree-postcondition", "--dss-tree-abstraction", "BOOLEAN"),
+          listOf("--dss-cegar-refinement", "MULTI_SEQ"),
           listOf("--dss-violation-conditions", "PATHS", "--dss-known-path-search", "false"),
+          listOf("--dss-violation-conditions", "GRAPH_PATHS"),
+          listOf(
+            "--dss-violation-conditions",
+            "GRAPH_PATHS",
+            "--dss-cegar-refinement",
+            "MULTI_SEQ",
+          ),
+          listOf(
+            "--dss-violation-conditions",
+            "GRAPH_PATHS",
+            "--dss-cegar-refinement",
+            "MULTI_SEQ",
+            "--dss-executor",
+            "PROCESS",
+          ),
+          listOf(
+            "--dss-violation-conditions",
+            "GRAPH_PATHS",
+            "--dss-cegar-refinement",
+            "MULTI_SEQ",
+            "--dss-checker-backends",
+            "KIND,CEGAR",
+          ),
+          listOf(
+            "--dss-cegar-domain",
+            "PRED_BOOL",
+            "--dss-tree-postcondition",
+            "--dss-tree-exit-paths",
+            "--dss-tree-abstraction",
+            "BOOLEAN",
+          ),
+          listOf(
+            "--dss-tree-postcondition",
+            "--dss-tree-exit-paths",
+            "--dss-decomposition",
+            "MIN_CUT_ABSORB_SELF_LOOPS",
+          ),
         )
         .flatMap { o -> listOf("safe", "unsafe").map { Arguments.of(o, it) } }
         .stream()
@@ -105,6 +149,26 @@ class XcfaCliDssTest {
           decomposition,
           "--dss-violation-conditions",
           "PATHS",
+        )
+        .contains(expected(program))
+    )
+  }
+
+  @ParameterizedTest(name = "{0} on {1}")
+  @MethodSource("decompositions")
+  fun `every decomposition gives the right verdict with violation conditions from the whole graph`(
+    decomposition: String,
+    program: String,
+  ) {
+    assertTrue(
+      dssVerdict(
+          program,
+          "--dss-decomposition",
+          decomposition,
+          "--dss-violation-conditions",
+          "GRAPH_PATHS",
+          "--dss-cegar-refinement",
+          "MULTI_SEQ",
         )
         .contains(expected(program))
     )

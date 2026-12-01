@@ -20,6 +20,7 @@ import hu.bme.mit.theta.analysis.expr.refinement.*
 import hu.bme.mit.theta.analysis.pred.*
 import hu.bme.mit.theta.analysis.ptr.*
 import hu.bme.mit.theta.xcfa.analysis.*
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssTreeAbstraction
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
 import hu.bme.mit.theta.xcfa.analysis.por.*
 import kotlinx.serialization.Serializable
@@ -63,6 +64,13 @@ enum class DssCheckerSelectionMethod {
   FASTEST,
 }
 
+/** The abstract domain of the `CEGAR` entries of [DssConfig.checkerBackends]. */
+enum class DssCegarDomain(val domain: Domain) {
+  PRED_CART(Domain.PRED_CART),
+  /** Boolean predicate abstraction: the abstract states may keep disjunctions. */
+  PRED_BOOL(Domain.PRED_BOOL),
+}
+
 @Serializable
 data class DssConfig(
   @Parameter(
@@ -82,6 +90,26 @@ data class DssConfig(
     description = "Which of --dss-checker-backends a block analysis starts with",
   )
   var checkerSelection: DssCheckerSelectionMethod = DssCheckerSelectionMethod.PRIORITY,
+  @Parameter(
+    names = ["--dss-cegar-domain"],
+    hidden = true,
+    description = "Abstract domain of the CEGAR block checkers: PRED_CART or PRED_BOOL",
+  )
+  var cegarDomain: DssCegarDomain = DssCegarDomain.PRED_CART,
+  @Parameter(
+    names = ["--dss-cegar-refinement"],
+    hidden = true,
+    description =
+      "Refinement of the CEGAR block checkers, as --refinement (MULTI_SEQ explores fully, so " +
+        "with --dss-violation-conditions GRAPH_PATHS a run finds all of a block's error paths)",
+  )
+  var cegarRefinement: Refinement = Refinement.SEQ_ITP,
+  @Parameter(
+    names = ["--dss-cegar-search"],
+    hidden = true,
+    description = "Search strategy of the CEGAR block checkers' abstraction, as --search",
+  )
+  var cegarSearch: Search = Search.ERR,
   @Parameter(names = ["--dss-executor"], description = "How the block analyses are run")
   var executor: DssExecutor = DssExecutor.SEQUENTIAL,
   @Parameter(
@@ -111,6 +139,31 @@ data class DssConfig(
       "Also start every CEGAR block analysis with the predicates of the block's earlier analyses",
   )
   var reuseBlockPrecision: Boolean = false,
+  @Parameter(
+    names = ["--dss-tree-postcondition"],
+    hidden = true,
+    description =
+      "Compute a CEGAR block's postcondition from the paths of its reachability tree, abstracted " +
+        "onto the block's predicates once at the exit, instead of from the abstract exit states",
+  )
+  var treePostcondition: Boolean = false,
+  @Parameter(
+    names = ["--dss-tree-exit-paths"],
+    hidden = true,
+    description =
+      "With --dss-tree-postcondition, every exit node of the tree keeps its own exact path, also " +
+        "when it covers or is covered by another exit node, so paths meeting at the block's exit " +
+        "are not abstracted there",
+  )
+  var treeExitPaths: Boolean = false,
+  @Parameter(
+    names = ["--dss-tree-abstraction"],
+    hidden = true,
+    description =
+      "With --dss-tree-postcondition, how an exit path is abstracted onto the block's predicates: " +
+        "CARTESIAN (each predicate or its negation) or BOOLEAN (a disjunction of predicate cubes)",
+  )
+  var treeAbstraction: DssTreeAbstraction = DssTreeAbstraction.CARTESIAN,
   @Parameter(
     names = ["--dss-violation-conditions"],
     hidden = true,
@@ -143,12 +196,16 @@ fun getDefaultPredCegarConfig(
   domain: Domain = Domain.PRED_CART,
   solver: String? = null,
   cexMonitor: CexMonitorOptions = CexMonitorOptions.DISABLE,
+  refinement: Refinement = Refinement.SEQ_ITP,
 ): XcfaConfig<SpecFrontendConfig, SpecBackendConfig> {
   val config = XcfaConfig<SpecFrontendConfig, SpecBackendConfig>()
   config.backendConfig.createSpecConfig()
   val cegarConfig = config.backendConfig.specConfig as CegarConfig
   cegarConfig.abstractorConfig.domain = domain
-  cegarConfig.cexMonitor = cexMonitor
+  cegarConfig.refinerConfig.refinement = refinement
+  // The counterexample monitor is not implemented for MULTI_SEQ
+  cegarConfig.cexMonitor =
+    if (refinement == Refinement.MULTI_SEQ) CexMonitorOptions.DISABLE else cexMonitor
   if (solver != null) {
     cegarConfig.abstractorConfig.abstractionSolver = solver
     cegarConfig.refinerConfig.refinementSolver = solver

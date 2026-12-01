@@ -55,7 +55,9 @@ import hu.bme.mit.theta.xcfa.analysis.dss.actor.violationTrace
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.CheckerFactory
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerRoster
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerSelectionStrategy
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssTreeAbstraction
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUndecidedQueryException
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.FastestCheckerSelectionStrategy
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.PriorityCheckerSelectionStrategy
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.RoundRobinCheckerSelectionStrategy
@@ -76,6 +78,7 @@ import hu.bme.mit.theta.xcfa.analysis.isInlined
 import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.cli.XcfaCli
 import hu.bme.mit.theta.xcfa.cli.params.Backend
+import hu.bme.mit.theta.xcfa.cli.params.CegarConfig
 import hu.bme.mit.theta.xcfa.cli.params.CexMonitorOptions
 import hu.bme.mit.theta.xcfa.cli.params.DssCheckerSelectionMethod
 import hu.bme.mit.theta.xcfa.cli.params.DssConfig
@@ -169,6 +172,14 @@ fun getDssChecker(
   dssConfig.checkerBackends
     .firstOrNull { it !in DSS_CHECKER_BACKENDS }
     ?.let { throw IllegalArgumentException("--dss-checker-backends: $it cannot check DSS blocks") }
+  require(!dssConfig.treeExitPaths || dssConfig.treePostcondition) {
+    "--dss-tree-exit-paths refines --dss-tree-postcondition, which is not set"
+  }
+  require(
+    dssConfig.treeAbstraction == DssTreeAbstraction.CARTESIAN || dssConfig.treePostcondition
+  ) {
+    "--dss-tree-abstraction refines --dss-tree-postcondition, which is not set"
+  }
   val blockLogger = BlockAnalysisLogger(logger)
   val solver =
     if (dssConfig.executor == DssExecutor.CONCURRENT) CONCURRENT_DSS_SOLVER else DEFAULT_DSS_SOLVER
@@ -176,14 +187,27 @@ fun getDssChecker(
   val cexMonitor =
     if (dssConfig.executor == DssExecutor.CONCURRENT) CexMonitorOptions.DISABLE
     else CexMonitorOptions.CHECK
+  // GRAPH_PATHS reads every target node of the tree, a tree postcondition its paths
+  val keepProofTree =
+    dssConfig.treePostcondition ||
+      dssConfig.violationConditions == DssViolationConditions.GRAPH_PATHS
   fun checkerFor(backend: Backend): CheckerFactory {
     val blockConfig =
       if (backend == Backend.CEGAR)
-        getDefaultPredCegarConfig(solver = solver, cexMonitor = cexMonitor)
+        getDefaultPredCegarConfig(
+            dssConfig.cegarDomain.domain,
+            solver,
+            cexMonitor,
+            dssConfig.cegarRefinement,
+          )
+          .also { config ->
+            (config.backendConfig.specConfig as CegarConfig).abstractorConfig.search =
+              dssConfig.cegarSearch
+          }
       else getDefaultConfig(backend)
     return { blockXcfa: XCFA ->
       if (backend == Backend.CEGAR)
-        getCegarChecker(blockXcfa, mcm, parseContext, blockConfig, blockLogger)
+        getCegarChecker(blockXcfa, mcm, parseContext, blockConfig, blockLogger, keepProofTree)
       else adaptBoundedChecker(getBoundedChecker(blockXcfa, parseContext, blockConfig, blockLogger))
     }
   }
@@ -208,6 +232,9 @@ fun getDssChecker(
         reuseBlockPrecision = dssConfig.reuseBlockPrecision,
         checkerFallback = true,
         solverFactory = dssSolverFactory,
+        treePostcondition = dssConfig.treePostcondition,
+        treeExitPaths = dssConfig.treeExitPaths,
+        treeAbstraction = dssConfig.treeAbstraction,
         violationConditionMode = dssConfig.violationConditions,
         knownPathSearch = dssConfig.knownPathSearch,
       )
