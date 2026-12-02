@@ -24,6 +24,7 @@ import hu.bme.mit.delta.mdd.MddInterpreter
 import hu.bme.mit.delta.mdd.MddVariableDescriptor
 import hu.bme.mit.theta.analysis.algorithm.bounded.MonolithicExpr
 import hu.bme.mit.theta.analysis.algorithm.bounded.orderVars
+import hu.bme.mit.theta.analysis.algorithm.bounded.reprEq
 import hu.bme.mit.theta.analysis.algorithm.mdd.ansd.AbstractNextStateDescriptor
 import hu.bme.mit.theta.analysis.algorithm.mdd.ansd.impl.AndNextStateDescriptor
 import hu.bme.mit.theta.analysis.algorithm.mdd.ansd.impl.MddNodeNextStateDescriptor
@@ -42,7 +43,6 @@ import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.core.decl.Decl
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
-import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And
 import hu.bme.mit.theta.core.utils.PathUtils
@@ -125,7 +125,7 @@ constructor(
         transOrder.createOnTop(MddVariableDescriptor.create(v.getConstDecl(index), domainSize))
       } else {
         transOrder.createOnTop(MddVariableDescriptor.create(v.getConstDecl(1), domainSize))
-        identityExprs.add(Eq(v.getConstDecl(0).ref, v.getConstDecl(1).ref))
+        identityExprs.add(reprEq(v.getConstDecl(0).ref, v.getConstDecl(1).ref))
       }
       transOrder.createOnTop(MddVariableDescriptor.create(v.getConstDecl(0), domainSize))
     }

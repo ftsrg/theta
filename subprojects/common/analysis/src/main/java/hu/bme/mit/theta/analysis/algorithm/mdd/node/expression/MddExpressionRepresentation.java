@@ -15,8 +15,10 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.mdd.node.expression;
 
+import static hu.bme.mit.theta.analysis.algorithm.bounded.ReprEq.reprEq;
 import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.*;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.*;
+import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Not;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
 
 import com.google.common.base.Preconditions;
@@ -659,7 +661,7 @@ public class MddExpressionRepresentation implements RecursiveIntObjMapView<MddNo
                     if (!enumerationActive) {
                         solver.add(currentRepresentation.expr);
                     }
-                    solver.add(Eq(currentRepresentation.decl.getRef(), value));
+                    solver.add(reprEq(currentRepresentation.decl.getRef(), value));
                     solver.check();
                     status = solver.getStatus();
                     model = status.isSat() ? solver.getModel() : null;
@@ -702,11 +704,14 @@ public class MddExpressionRepresentation implements RecursiveIntObjMapView<MddNo
                             cur.moveNext(); ) {
                         // the token covers every value
                         solver.add(
-                                Neq(
-                                        currentRepresentation.decl.getRef(),
-                                        currentRepresentation
-                                                .values()
-                                                .toExpr(cur.key(), currentRepresentation.decl)));
+                                Not(
+                                        reprEq(
+                                                currentRepresentation.decl.getRef(),
+                                                currentRepresentation
+                                                        .values()
+                                                        .toExpr(
+                                                                cur.key(),
+                                                                currentRepresentation.decl))));
                     }
                     if (symbolicTarget
                             || currentRepresentation.explicitRepresentation.getCacheView().size()
@@ -866,7 +871,7 @@ public class MddExpressionRepresentation implements RecursiveIntObjMapView<MddNo
                         return QueryResult.failed();
                     }
                     // Incrementally add negation for the newly found edge
-                    solver.add(Neq(currentRepresentation.decl.getRef(), literal));
+                    solver.add(Not(reprEq(currentRepresentation.decl.getRef(), literal)));
                     return QueryResult.singleEdge(key);
                 } else {
                     stopEnumeration();

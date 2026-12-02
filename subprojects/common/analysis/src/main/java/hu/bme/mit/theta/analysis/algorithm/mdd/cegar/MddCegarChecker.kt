@@ -27,6 +27,7 @@ import hu.bme.mit.theta.analysis.algorithm.SafetyResult
 import hu.bme.mit.theta.analysis.algorithm.bounded.ImplicitPredicateAbstractor
 import hu.bme.mit.theta.analysis.algorithm.bounded.MonolithicExpr
 import hu.bme.mit.theta.analysis.algorithm.bounded.orderVars
+import hu.bme.mit.theta.analysis.algorithm.bounded.reprEq
 import hu.bme.mit.theta.analysis.algorithm.mdd.ansd.impl.MddNodeNextStateDescriptor
 import hu.bme.mit.theta.analysis.algorithm.mdd.ansd.impl.MddNodePostcondition
 import hu.bme.mit.theta.analysis.algorithm.mdd.ansd.impl.OnTheFlyReachabilityNextStateDescriptor
@@ -56,7 +57,6 @@ import hu.bme.mit.theta.common.stopwatch.Stopwatch
 import hu.bme.mit.theta.core.decl.Decl
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
-import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Not
@@ -374,7 +374,7 @@ private class CegarOrders(concreteModel: MonolithicExpr, fullOrder: List<VarDecl
       transOrder.createOnTop(MddVariableDescriptor.create(v.getConstDecl(targetIndex), 0))
     } else {
       transOrder.createOnTop(MddVariableDescriptor.create(v.getConstDecl(1), 0))
-      identityExprs.add(Eq(v.getConstDecl(0).ref, v.getConstDecl(1).ref))
+      identityExprs.add(reprEq(v.getConstDecl(0).ref, v.getConstDecl(1).ref))
     }
     transOrder.createOnTop(MddVariableDescriptor.create(v.getConstDecl(0), 0))
   }

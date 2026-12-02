@@ -26,7 +26,6 @@ import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.core.decl.Decls.Var
 import hu.bme.mit.theta.core.model.Valuation
 import hu.bme.mit.theta.core.type.Expr
-import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.*
@@ -170,7 +169,7 @@ constructor(
           val allVarsSame =
             And(
               vars.map {
-                Eq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
+                reprEq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
               }
             )
           loopfree += Not(allVarsSame)
@@ -280,7 +279,7 @@ constructor(
           val allVarsSame =
             And(
               vars.map {
-                Eq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
+                reprEq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
               }
             )
           loopfree.add(Not(allVarsSame))
@@ -386,7 +385,7 @@ constructor(
           And(
             consts
               .filter { f -> it.get(f.varDecl) == f.index }
-              .map { Eq(it.varDecl.ref, map[it]!!.ref) }
+              .map { reprEq(it.varDecl.ref, map[it]!!.ref) }
           )
         }
       )

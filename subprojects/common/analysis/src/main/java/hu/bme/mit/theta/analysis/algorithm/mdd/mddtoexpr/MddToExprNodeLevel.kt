@@ -19,6 +19,7 @@ import hu.bme.mit.delta.java.mdd.BinaryOperationCache
 import hu.bme.mit.delta.java.mdd.MddHandle
 import hu.bme.mit.delta.java.mdd.MddNode
 import hu.bme.mit.delta.java.mdd.MddVariable
+import hu.bme.mit.theta.analysis.algorithm.bounded.reprEq
 import hu.bme.mit.theta.analysis.algorithm.mdd.node.expression.MddValues
 import hu.bme.mit.theta.core.decl.Decl
 import hu.bme.mit.theta.core.decl.Decls
@@ -130,7 +131,7 @@ object MddToExprNodeLevel : MddToExpr {
             val value = cursor.key()
             disjuncts +=
               if (values.isToken(value)) childRepresentative
-              else And(Eq(x.ref, values.toExpr(value, x)), childRepresentative)
+              else And(reprEq(x.ref, values.toExpr(value, x)), childRepresentative)
           }
 
           Eq(representative, Or(disjuncts))
