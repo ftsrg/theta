@@ -91,8 +91,11 @@ precision, as in CPAchecker), and their tuning flags.
   (`computeViolationCondition`, `DssAuxVars`), postconditions, solver-backed operators,
   precisions, the checker roster, the program reversal.
 * `dss.actor` — the actor network: `DssBlockActor` + `PredicateBlockBehavior` (CPAchecker's
-  `DssBlockAnalysis`), observer, quiescence monitor, executors, witnesses.
-* `xcfa-cli` — `--backend DSS` (`ConfigToDssChecker.kt`, `DssConfig`).
+  `DssBlockAnalysis`, with its parts: condition stores, path tracker, conjecture participant,
+  witness recorder), observer, quiescence monitor, executors, witnesses.
+* `xcfa-cli` — `--backend DSS`: `ConfigToDssChecker.kt` (the run), `DssConfigs.kt` (option
+  validation, block options, decompositions), `DssBlockGraphs.kt` (graphs and cuts),
+  `DssBlockCheckers.kt` (the checker roster), `DssConfig`.
 
 Checkers are injected as `(XCFA) -> XcfaChecker`, so these packages do not depend on `xcfa-cli`.
 

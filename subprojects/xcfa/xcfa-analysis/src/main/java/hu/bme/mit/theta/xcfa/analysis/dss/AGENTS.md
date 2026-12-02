@@ -5,6 +5,15 @@ blocks, `analysis` holds one block's analysis (block extraction, violation condi
 postconditions, operators, precisions, the checker roster), and `actor` runs the blocks as a
 message-passing network with its executors. The `--backend DSS` wiring lives in `xcfa-cli`.
 
+`PredicateBlockBehavior` only orchestrates a block's analysis; its state lives in parts that each
+own one concern: `PreconditionStore` / `ViolationConditionStore` (what was received, by sender or
+by origin), `CpacheckerPreconditions` (`--dss-precondition-handling CPACHECKER`),
+`PathViolationTracker` (path-wise violation conditions), `ConjectureParticipant`,
+`BlockWitnessRecorder`, `BlockPostconditionBuilder`, and `DssCheckerScheduler` (which checker runs,
+budgets, fallbacks). Its options come as one `DssBlockOptions`, which rejects the combinations it
+cannot run. Both in-process executors build
+their queues and non-block actors with `DssNetworkWiring` and only differ in scheduling.
+
 ## Build and test
 - `./gradlew :theta-xcfa-analysis:test --tests 'hu.bme.mit.theta.xcfa.analysis.dss.*'` (needs the
   native libraries).
@@ -22,11 +31,13 @@ message-passing network with its executors. The `--backend DSS` wiring lives in 
 - A checker budget is only enforced at solver calls (refused past the deadline, interrupted by
   `DssDeadline`'s watchdog while running): budgeted checkers must take their solvers from
   `DeadlineSolverManager` (`blockCheckers` in `xcfa-cli` does), and no wrapper may turn a
-  `DssBudgetExceededException` into a result or a checker failure (`BoundedChecker` falls back to
+  `DssBudgetExceededException` into a result or a checker failure (a `catch` that recovers goes
+  through `recoverDssFailure` or rethrows what `isDssControlFlow`) (`BoundedChecker` falls back to
   its uninterpolated proof when interpolation runs out, which is still a proof).
-- A `DssBlockCutRequest` must reach `getDssChecker`, which restarts with the block cut (`PROCESS`
-  rebuilds it by class name, and its workers redo the cuts from `DssConfig.workerCuts`), or the
-  sequential executor, which replaces the block in place when it has a `DssBlockCutter`. There a
+- A `DssBlockCutRequest` must reach `getDssChecker`'s `DssDriver`, which restarts with the block cut
+  (`PROCESS` rebuilds it by class name, and its workers redo the cuts from `DssConfig.workerCuts`),
+  or the sequential executor, which replaces the block in place (`InPlaceCut`) when it has a
+  `DssBlockCutter`. There a
   piece must hear the latest message of every outer neighbor (`DssMessageBroadcaster` keeps them),
   the neighbors must re-key what they stored from the block to the adjacent pieces
   (`onNeighborReplaced`) and its queued messages be dropped, or a stale entry under the old id
@@ -112,9 +123,16 @@ message-passing network with its executors. The `--backend DSS` wiring lives in 
   allow the label in `checkSupported` (`ViolationConditions.kt`) only if `toStmt` is exact, and add
   a case in `BlockAnalysisPrimitivesTest`. The backward direction needs an exact inverse in
   `ProgramReversal.kt` (otherwise it must throw), with a case in `ProgramReversalTest`.
-- New `--dss-*` option: `DssConfig.kt` in `xcfa-cli`, wired in `ConfigToDssChecker.kt`, with a
-  case in `XcfaCliDssTest`. Keep it `hidden = true` until it is stable (master keeps few public
+- New `--dss-*` option: `DssConfig.kt` in `xcfa-cli`; its checks against other options go into
+  `DssConfig.validate()` (`DssConfigs.kt`; against the property, `validateFor`). A block-analysis
+  option becomes a field of `DssBlockOptions` (in its group; checks against other block options in
+  its `init`), set in `DssConfig.blockOptions()`; add a case in
+  `XcfaCliDssTest`. Keep it `hidden = true` until it is stable (master keeps few public
   options); only public ones go into `README.md`'s table.
+- New message type: a `DssMessage` subclass and its `DssMessageType`; the exhaustive `when`s in
+  `DssBlockActor` (routing), `DssObserverActor` and the queue priority then fail to compile until
+  it is handled. A block-bound one needs a `DssBlockBehavior` handler; for `PROCESS` it needs an
+  encoding in `DssProcessExecutor.kt`.
 - New generalization method: a `DssGeneralizerKind` entry and its cases in `Generalizers`
   (`generalize`, `failed`); it can only use what `GeneralizationContext` offers. Add a
   `DssVerdictTest` matrix for it, and run it alone first: a case it fails to help can diverge.
