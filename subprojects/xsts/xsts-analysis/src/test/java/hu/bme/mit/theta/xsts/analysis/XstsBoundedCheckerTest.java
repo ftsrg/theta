@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -213,6 +213,51 @@ public class XstsBoundedCheckerTest {
                     {
                         "src/test/resources/model/bool.xsts",
                         "src/test/resources/property/bool.prop",
+                        false
+                    },
+                    {
+                        "src/test/resources/model/rational_counter.xsts",
+                        "src/test/resources/property/rational_safe.prop",
+                        true
+                    },
+                    {
+                        "src/test/resources/model/rational_counter.xsts",
+                        "src/test/resources/property/rational_unsafe.prop",
+                        false
+                    },
+                    {
+                        "src/test/resources/model/bv_wraparound.xsts",
+                        "src/test/resources/property/bv_signed_nonpositive.prop",
+                        true
+                    },
+                    {
+                        "src/test/resources/model/bv_wraparound.xsts",
+                        "src/test/resources/property/bv_unsigned_geq_250.prop",
+                        false
+                    },
+                    {
+                        "src/test/resources/model/fp_sum.xsts",
+                        "src/test/resources/property/fp_lt_1_2.prop",
+                        true
+                    },
+                    {
+                        "src/test/resources/model/fp_sum.xsts",
+                        "src/test/resources/property/fp_leq_1.prop",
+                        false
+                    },
+                    {
+                        "src/test/resources/model/fp_special.xsts",
+                        "src/test/resources/property/fp_not_nan.prop",
+                        false
+                    },
+                    {
+                        "src/test/resources/model/fp_special.xsts",
+                        "src/test/resources/property/fp_nan_and_negative.prop",
+                        true
+                    },
+                    {
+                        "src/test/resources/model/fp_signed_zero.xsts",
+                        "src/test/resources/property/fp_not_one.prop",
                         false
                     },
                 });

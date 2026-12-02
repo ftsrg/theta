@@ -45,7 +45,11 @@ Example:
 The XSTS formalism contains the following built-in types:
 
 * `integer`: Mathematical, unbounded SMT integers.
+* `rational`: Mathematical SMT rationals (reals).
 * `boolean`: Booleans.
+* `bv[N]`: Bitvectors of `N` bits, e.g. `bv[32]`.
+* `fp[E,S]`: IEEE 754 floating-point numbers with `E` exponent bits and `S` significand bits
+  (counting the hidden bit), e.g. `fp[8,24]` (single) or `fp[11,53]` (double).
 * `[K] -> V`: SMT arrays (associative maps) from a given key type `K` to a value type `V`.
 
 Previously declared custom types can also be used in variable declarations.
@@ -82,19 +86,39 @@ local var y : integer = x + 2;
 ```
 
 All variable names matching the pattern `temp([0-9])+` are reserved for use by the model checker.
+The type names (`bv`, `fp`, `rational`, ...), `nan`, `inf` and the names of the bitvector and
+floating-point functions listed below are keywords and cannot be used as names.
 
 ### Expressions
 
 Expressions of the XSTS can include the following:
 
 * Identifiers (variables).
-* Literals, e.g., `true`, `false` (boolean), `0`, `123` (integer).
+* Literals, e.g., `true`, `false` (boolean), `0`, `123` (integer), `1.5`, `2.0e-3` (rational).
+    * Decimal literals, `nan` and `inf` take their type from their context: the variable they are
+      assigned to, or the other operand of their operator. In `x := x + 0.1` with `x : fp[8,24]`,
+      `0.1` is the single-precision value nearest to 0.1. Integer literals become
+      floating-point or rational the same way, e.g. `x := 0`. Without such a context, decimal
+      literals are exact rationals, and `nan` and `inf` are rejected.
+    * Bitvector literals give their size and value in binary, decimal or hexadecimal, e.g.,
+      `8'b00001111`, `8'd15`, `8'd-1`, `8'xff`.
     * Array literals can be given by listing the key-value pairs and the (mandatory) default
       element, e.g., `[0 <- 182, 1 <- 41, default <- 75]`. If there are no elements, the key type
       has to be given before the default element, e.g., `[<integer>default <- 75]`.
 * Comparison, e.g., `==`, `!=`, `<`, `>`, `<=`, `>=`.
 * Boolean operators, e.g., `&&`, `||`, `!`, `->`.
-* Arithmetic, e.g., `+`, `-`, `/`, `*`, `%`.
+* Arithmetic, e.g., `+`, `-`, `/`, `*`, `%`. On bitvectors, `+`, `-` and `*` wrap around, while
+  division, remainder and comparisons need an explicit signedness (see below). On floating-point
+  numbers, `+`, `-`, `*` and `/` round to nearest, ties to even, and `==` is IEEE equality (`nan`
+  differs from everything, `-0.0 == 0.0`).
+* Bitvector functions: `bvand`, `bvor`, `bvxor`, `bvnot`, `bvshl`, `bvashr`, `bvlshr`, `bvrol`,
+  `bvror`, `bvudiv`, `bvsdiv`, `bvsmod`, `bvurem`, `bvsrem`, comparisons `bvult`, `bvule`,
+  `bvugt`, `bvuge`, `bvslt`, `bvsle`, `bvsgt`, `bvsge`, and `bvconcat(a, b)`,
+  `bvextract(a, from, until)` (bits `from` to `until - 1`), `bvzext(a, bv[N])`, `bvsext(a, bv[N])`.
+* Floating-point functions: `fpabs`, `fpisnan`, `fpmin`, `fpmax`, `fprem`, `fpsqrt`,
+  `fproundtoint`, `fpadd`, `fpsub`, `fpmul`, `fpdiv`, and `fptofp(x, fp[E,S])`. The ones that round
+  take an optional rounding mode (`RNE`, `RNA`, `RTP`, `RTN`, `RTZ`; default `RNE`), e.g.,
+  `fpadd[RTZ](x, y)`.
 * Array read (`a[i]`) and write (`a[i <- v]`). The syntactic sugar `array[index]:=value` is also
   available for easier array writes.
 

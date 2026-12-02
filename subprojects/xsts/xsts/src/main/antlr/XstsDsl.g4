@@ -38,6 +38,9 @@ TYPE
 
 type:	boolType
 	|	intType
+	|	ratType
+	|	bvType
+	|	fpType
 	|	arrayType
 	|   customType
 	;
@@ -48,6 +51,18 @@ boolType
 
 intType
 	:	INTTYPE
+	;
+
+ratType
+	:	RATTYPE
+	;
+
+bvType
+	:	BVTYPE LBRACK size=INTLIT RBRACK
+	;
+
+fpType
+	:	FPTYPE LBRACK exponent=INTLIT COMMA significand=INTLIT RBRACK
 	;
 
 arrayType
@@ -64,6 +79,18 @@ BOOLTYPE
 
 INTTYPE
 	:	'integer'
+	;
+
+RATTYPE
+	:	'rational'
+	;
+
+BVTYPE
+	:	'bv'
+	;
+
+FPTYPE
+	:	'fp'
 	;
 
 // E X P R E S S I O N S
@@ -143,7 +170,12 @@ primaryExpr
 	:	trueExpr
 	|	falseExpr
 	|	intLitExpr
+	|	decLitExpr
+	|	bvLitExpr
+	|	nanExpr
+	|	infExpr
 	|	arrLitExpr
+	|	builtinExpr
 	|	idExpr
 	|	parenExpr
 	;
@@ -158,6 +190,33 @@ falseExpr
 
 intLitExpr
 	:	value=INTLIT
+	;
+
+// rational by default, floating-point when the context has an fp type
+decLitExpr
+	:	value=DECLIT
+	;
+
+bvLitExpr
+	:	value=BVLIT
+	;
+
+nanExpr
+	:	NAN
+	;
+
+infExpr
+	:	INF
+	;
+
+builtinExpr
+	:	func=BUILTIN (LBRACK roundingMode=ID RBRACK)? LPAREN args+=builtinArg (COMMA args+=builtinArg)* RPAREN
+	;
+
+builtinArg
+	:	expr
+	|	bvType
+	|	fpType
 	;
 
 arrLitExpr
@@ -244,6 +303,24 @@ FALSE
 
 DEFAULT
     :   'default'
+    ;
+
+NAN
+    :   'nan'
+    ;
+
+INF
+    :   'inf'
+    ;
+
+BUILTIN
+    :   'bvand' | 'bvor' | 'bvxor' | 'bvnot'
+    |   'bvshl' | 'bvashr' | 'bvlshr' | 'bvrol' | 'bvror'
+    |   'bvudiv' | 'bvsdiv' | 'bvsmod' | 'bvurem' | 'bvsrem'
+    |   'bvult' | 'bvule' | 'bvugt' | 'bvuge' | 'bvslt' | 'bvsle' | 'bvsgt' | 'bvsge'
+    |   'bvconcat' | 'bvextract' | 'bvzext' | 'bvsext'
+    |   'fpabs' | 'fpisnan' | 'fpmin' | 'fpmax' | 'fprem' | 'fpsqrt' | 'fproundtoint'
+    |   'fpadd' | 'fpsub' | 'fpmul' | 'fpdiv' | 'fptofp'
     ;
 
 
@@ -431,6 +508,16 @@ LBRACK
 
 RBRACK
     :   ']'
+    ;
+
+BVLIT
+    :   [0-9]+ '\'b' [01]+
+    |   [0-9]+ '\'d' '-'? [0-9]+
+    |   [0-9]+ '\'x' [0-9a-fA-F]+
+    ;
+
+DECLIT
+    :   [0-9]+ '.' [0-9]+ ([eE] [+-]? [0-9]+)?
     ;
 
 INTLIT

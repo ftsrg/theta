@@ -1,0 +1,10 @@
+var x : fp[8,24] = 0.0
+
+trans {
+    assume x < 1.0;
+    x := x + 0.1;
+}
+
+init {}
+
+env {}

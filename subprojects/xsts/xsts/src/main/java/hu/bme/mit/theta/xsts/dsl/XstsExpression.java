@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -25,8 +25,11 @@ import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Neq;
 import static hu.bme.mit.theta.core.type.arraytype.ArrayExprs.*;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.*;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
+import static hu.bme.mit.theta.core.type.rattype.RatExprs.Rat;
 import static hu.bme.mit.theta.core.utils.ExprUtils.simplify;
 import static hu.bme.mit.theta.core.utils.TypeUtils.cast;
+import static hu.bme.mit.theta.core.utils.TypeUtils.castBv;
+import static hu.bme.mit.theta.core.utils.TypeUtils.castFp;
 import static hu.bme.mit.theta.xsts.dsl.gen.XstsDslParser.*;
 import static java.util.stream.Collectors.toList;
 
@@ -45,18 +48,32 @@ import hu.bme.mit.theta.core.type.arraytype.ArrayType;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.core.type.booltype.FalseExpr;
 import hu.bme.mit.theta.core.type.booltype.TrueExpr;
+import hu.bme.mit.theta.core.type.bvtype.BvExprs;
+import hu.bme.mit.theta.core.type.bvtype.BvType;
 import hu.bme.mit.theta.core.type.enumtype.EnumLitExpr;
 import hu.bme.mit.theta.core.type.enumtype.EnumType;
+import hu.bme.mit.theta.core.type.fptype.FpExprs;
+import hu.bme.mit.theta.core.type.fptype.FpRoundingMode;
+import hu.bme.mit.theta.core.type.fptype.FpType;
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr;
+import hu.bme.mit.theta.core.type.rattype.RatType;
+import hu.bme.mit.theta.core.utils.BvUtils;
+import hu.bme.mit.theta.core.utils.FpUtils;
 import hu.bme.mit.theta.xsts.dsl.gen.XstsDslBaseVisitor;
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
+import org.antlr.v4.runtime.tree.ParseTree;
 
 final class XstsExpression {
 
@@ -72,8 +89,17 @@ final class XstsExpression {
     }
 
     public Expr<?> instantiate(final Env env) {
+        return instantiate(env, null);
+    }
+
+    /**
+     * Literals whose type depends on their context (decimals, {@code nan}, {@code inf}, and
+     * integers in a floating-point or rational context) take their type from the other operand of
+     * their operator, or else from {@code expectedType}, which may be null.
+     */
+    public Expr<?> instantiate(final Env env, final Type expectedType) {
         final ExprCreatorVisitor visitor = new ExprCreatorVisitor(scope, typeTable, env);
-        final Expr<?> expr = context.accept(visitor);
+        final Expr<?> expr = visitor.visitTyped(context, expectedType);
         if (expr == null) {
             throw new AssertionError();
         } else {
@@ -83,9 +109,13 @@ final class XstsExpression {
 
     private static final class ExprCreatorVisitor extends XstsDslBaseVisitor<Expr<?>> {
 
+        private static final Set<String> ROUNDING_BUILTINS =
+                Set.of("fpadd", "fpsub", "fpmul", "fpdiv", "fpsqrt", "fproundtoint", "fptofp");
+
         private DynamicScope currentScope;
         private final SymbolTable typeTable;
         private final Env env;
+        private Type expectedType = null;
 
         private ExprCreatorVisitor(
                 final DynamicScope scope, final SymbolTable typeTable, final Env env) {
@@ -94,13 +124,71 @@ final class XstsExpression {
             this.env = checkNotNull(env);
         }
 
+        private Expr<?> visitTyped(final ParseTree ctx, final Type expected) {
+            final Type saved = expectedType;
+            expectedType = expected;
+            try {
+                return ctx.accept(this);
+            } finally {
+                expectedType = saved;
+            }
+        }
+
+        /** Whether the type of the subtree is decided by its context (see instantiate). */
+        private static boolean isContextTyped(final ParseTree tree) {
+            if (tree instanceof DecLitExprContext
+                    || tree instanceof IntLitExprContext
+                    || tree instanceof NanExprContext
+                    || tree instanceof InfExprContext) {
+                return true;
+            } else if (tree instanceof ParenExprContext paren) {
+                return isContextTyped(paren.op);
+            } else if (tree instanceof UnaryExprContext unary && unary.op != null) {
+                return isContextTyped(unary.op);
+            } else if (tree instanceof AdditiveExprContext additive) {
+                return additive.ops.stream().allMatch(ExprCreatorVisitor::isContextTyped);
+            } else if (tree instanceof MultiplicativeExprContext multiplicative) {
+                return multiplicative.ops.stream().allMatch(ExprCreatorVisitor::isContextTyped);
+            } else if (tree instanceof IteExprContext ite && ite.cond != null) {
+                return isContextTyped(ite.then) && isContextTyped(ite.elze);
+            } else if (tree instanceof ParserRuleContext rule && rule.getChildCount() == 1) {
+                return isContextTyped(rule.getChild(0));
+            } else {
+                return false;
+            }
+        }
+
+        /**
+         * Visits operands that must have the same type: context-typed ones are visited last, with
+         * the type of the first other operand, or with {@code hint} if there is none.
+         */
+        private List<Expr<?>> visitUnified(final List<? extends ParseTree> ctxs, final Type hint) {
+            final Expr<?>[] results = new Expr<?>[ctxs.size()];
+            Type commonType = null;
+            for (int i = 0; i < ctxs.size(); i++) {
+                if (!isContextTyped(ctxs.get(i))) {
+                    results[i] = visitTyped(ctxs.get(i), hint);
+                    if (commonType == null) {
+                        commonType = results[i].getType();
+                    }
+                }
+            }
+            final Type literalType = commonType != null ? commonType : hint;
+            for (int i = 0; i < ctxs.size(); i++) {
+                if (results[i] == null) {
+                    results[i] = visitTyped(ctxs.get(i), literalType);
+                }
+            }
+            return Arrays.asList(results);
+        }
+
         @Override
         public Expr<?> visitIteExpr(final IteExprContext ctx) {
             if (ctx.cond != null) {
-                final Expr<BoolType> cond = cast(ctx.cond.accept(this), Bool());
-                final Expr<?> then = ctx.then.accept(this);
-                final Expr<?> elze = ctx.elze.accept(this);
-                return Ite(cond, then, elze);
+                final Expr<BoolType> cond = cast(visitTyped(ctx.cond, Bool()), Bool());
+                final List<Expr<?>> branches =
+                        visitUnified(List.of(ctx.then, ctx.elze), expectedType);
+                return Ite(cond, branches.get(0), branches.get(1));
             } else {
                 return visitChildren(ctx);
             }
@@ -109,8 +197,8 @@ final class XstsExpression {
         @Override
         public Expr<?> visitIffExpr(final IffExprContext ctx) {
             if (ctx.rightOp != null) {
-                final Expr<BoolType> leftOp = cast(ctx.leftOp.accept(this), Bool());
-                final Expr<BoolType> rightOp = cast(ctx.rightOp.accept(this), Bool());
+                final Expr<BoolType> leftOp = cast(visitTyped(ctx.leftOp, Bool()), Bool());
+                final Expr<BoolType> rightOp = cast(visitTyped(ctx.rightOp, Bool()), Bool());
                 return Iff(leftOp, rightOp);
             } else {
                 return visitChildren(ctx);
@@ -120,8 +208,8 @@ final class XstsExpression {
         @Override
         public Expr<?> visitImplyExpr(final ImplyExprContext ctx) {
             if (ctx.rightOp != null) {
-                final Expr<BoolType> leftOp = cast(ctx.leftOp.accept(this), Bool());
-                final Expr<BoolType> rightOp = cast(ctx.rightOp.accept(this), Bool());
+                final Expr<BoolType> leftOp = cast(visitTyped(ctx.leftOp, Bool()), Bool());
+                final Expr<BoolType> rightOp = cast(visitTyped(ctx.rightOp, Bool()), Bool());
                 return Imply(leftOp, rightOp);
             } else {
                 return visitChildren(ctx);
@@ -132,7 +220,7 @@ final class XstsExpression {
         public Expr<?> visitOrExpr(final OrExprContext ctx) {
             if (ctx.ops.size() > 1) {
                 final Stream<Expr<BoolType>> opStream =
-                        ctx.ops.stream().map(op -> cast(op.accept(this), Bool()));
+                        ctx.ops.stream().map(op -> cast(visitTyped(op, Bool()), Bool()));
                 final Collection<Expr<BoolType>> ops = opStream.collect(toList());
                 return Or(ops);
             } else {
@@ -143,8 +231,8 @@ final class XstsExpression {
         @Override
         public Expr<?> visitXorExpr(final XorExprContext ctx) {
             if (ctx.rightOp != null) {
-                final Expr<BoolType> leftOp = cast(ctx.leftOp.accept(this), Bool());
-                final Expr<BoolType> rightOp = cast(ctx.rightOp.accept(this), Bool());
+                final Expr<BoolType> leftOp = cast(visitTyped(ctx.leftOp, Bool()), Bool());
+                final Expr<BoolType> rightOp = cast(visitTyped(ctx.rightOp, Bool()), Bool());
                 return Xor(leftOp, rightOp);
             } else {
                 return visitChildren(ctx);
@@ -155,7 +243,7 @@ final class XstsExpression {
         public Expr<?> visitAndExpr(final AndExprContext ctx) {
             if (ctx.ops.size() > 1) {
                 final Stream<Expr<BoolType>> opStream =
-                        ctx.ops.stream().map(op -> cast(op.accept(this), Bool()));
+                        ctx.ops.stream().map(op -> cast(visitTyped(op, Bool()), Bool()));
                 final Collection<Expr<BoolType>> ops = opStream.collect(toList());
                 return And(ops);
             } else {
@@ -166,7 +254,7 @@ final class XstsExpression {
         @Override
         public Expr<?> visitNotExpr(final NotExprContext ctx) {
             if (ctx.op != null) {
-                final Expr<BoolType> op = cast(ctx.op.accept(this), Bool());
+                final Expr<BoolType> op = cast(visitTyped(ctx.op, Bool()), Bool());
                 return Not(op);
             } else {
                 return visitChildren(ctx);
@@ -176,18 +264,21 @@ final class XstsExpression {
         @Override
         public Expr<?> visitEqualityExpr(final EqualityExprContext ctx) {
             if (ctx.rightOp != null) {
-                Expr<?> leftOp;
-                boolean inverse = false;
-                final Expr<?> rightOp;
-                try {
-                    leftOp = ctx.leftOp.accept(this);
-                } catch (ParseException e) {
-                    // It's possible that the left side is an enum literal
-                    // So we have to parse enum type from the right side first
-                    leftOp = ctx.rightOp.accept(this);
-                    inverse = true;
+                boolean inverse = isContextTyped(ctx.leftOp) && !isContextTyped(ctx.rightOp);
+                Expr<?> firstOp;
+                if (inverse) {
+                    firstOp = visitTyped(ctx.rightOp, null);
+                } else {
+                    try {
+                        firstOp = visitTyped(ctx.leftOp, null);
+                    } catch (ParseException e) {
+                        // It's possible that the left side is an enum literal
+                        // So we have to parse enum type from the right side first
+                        firstOp = visitTyped(ctx.rightOp, null);
+                        inverse = true;
+                    }
                 }
-                if (leftOp.getType() instanceof EnumType enumType) {
+                if (firstOp.getType() instanceof EnumType enumType) {
                     env.push();
                     enumType.getValues()
                             .forEach(
@@ -195,8 +286,11 @@ final class XstsExpression {
                                             CustomTypeDeclarationUtil.declareTypeWithShortName(
                                                     currentScope, enumType, literal, env));
                 }
-                rightOp = (inverse ? ctx.leftOp : ctx.rightOp).accept(this);
-                if (leftOp.getType() instanceof EnumType) env.pop();
+                final Expr<?> secondOp =
+                        visitTyped(inverse ? ctx.leftOp : ctx.rightOp, firstOp.getType());
+                if (firstOp.getType() instanceof EnumType) env.pop();
+                final Expr<?> leftOp = inverse ? secondOp : firstOp;
+                final Expr<?> rightOp = inverse ? firstOp : secondOp;
                 return switch (ctx.oper.getType()) {
                     case EQ -> Eq(leftOp, rightOp);
                     case NEQ -> Neq(leftOp, rightOp);
@@ -211,8 +305,15 @@ final class XstsExpression {
         @Override
         public Expr<?> visitRelationExpr(final RelationExprContext ctx) {
             if (ctx.rightOp != null) {
-                final Expr<?> leftOp = ctx.leftOp.accept(this);
-                final Expr<?> rightOp = ctx.rightOp.accept(this);
+                final List<Expr<?>> ops = visitUnified(List.of(ctx.leftOp, ctx.rightOp), null);
+                final Expr<?> leftOp = ops.get(0);
+                final Expr<?> rightOp = ops.get(1);
+                if (leftOp.getType() instanceof BvType || rightOp.getType() instanceof BvType) {
+                    throw new ParseException(
+                            ctx,
+                            "Bitvector comparison needs an explicit signedness: use bvult, bvule,"
+                                    + " bvugt, bvuge, bvslt, bvsle, bvsgt or bvsge");
+                }
 
                 switch (ctx.oper.getType()) {
                     case LT:
@@ -235,8 +336,7 @@ final class XstsExpression {
         @Override
         public Expr<?> visitAdditiveExpr(final AdditiveExprContext ctx) {
             if (ctx.ops.size() > 1) {
-                final Stream<Expr<?>> opStream = ctx.ops.stream().map(op -> op.accept(this));
-                final List<Expr<?>> ops = opStream.collect(toList());
+                final List<Expr<?>> ops = visitUnified(ctx.ops, expectedType);
 
                 final Expr<?> opsHead = ops.get(0);
                 final List<? extends Expr<?>> opsTail = ops.subList(1, ops.size());
@@ -307,8 +407,7 @@ final class XstsExpression {
         @Override
         public Expr<?> visitMultiplicativeExpr(final MultiplicativeExprContext ctx) {
             if (ctx.ops.size() > 1) {
-                final Stream<Expr<?>> opStream = ctx.ops.stream().map(op -> op.accept(this));
-                final List<Expr<?>> ops = opStream.collect(toList());
+                final List<Expr<?>> ops = visitUnified(ctx.ops, expectedType);
 
                 final Expr<?> opsHead = ops.get(0);
                 final List<? extends Expr<?>> opsTail = ops.subList(1, ops.size());
@@ -347,17 +446,34 @@ final class XstsExpression {
                 final Expr<?> rightOp,
                 final Token oper,
                 final MultiplicativeExprContext ctx) {
+            final boolean bv =
+                    leftOp.getType() instanceof BvType || rightOp.getType() instanceof BvType;
+            final boolean fp =
+                    leftOp.getType() instanceof FpType || rightOp.getType() instanceof FpType;
             switch (oper.getType()) {
                 case MUL:
                     return createMulExpr(leftOp, rightOp);
 
                 case DIV:
+                    if (bv) {
+                        throw new ParseException(
+                                ctx, "Bitvector division needs a signedness: use bvudiv or bvsdiv");
+                    }
                     return createDivExpr(leftOp, rightOp);
 
                 case MOD:
+                    if (bv || fp) {
+                        throw new ParseException(
+                                ctx,
+                                "'%' is not defined here: use bvsmod, bvurem, bvsrem or fprem");
+                    }
                     return createModExpr(leftOp, rightOp);
 
                 case REM:
+                    if (bv || fp) {
+                        throw new ParseException(
+                                ctx, "'rem' is not defined here: use bvurem, bvsrem or fprem");
+                    }
                     return createRemExpr(leftOp, rightOp);
 
                 default:
@@ -394,7 +510,7 @@ final class XstsExpression {
         @Override
         public Expr<?> visitUnaryExpr(final UnaryExprContext ctx) {
             if (ctx.op != null) {
-                final Expr<?> op = ctx.op.accept(this);
+                final Expr<?> op = visitTyped(ctx.op, expectedType);
                 switch (ctx.oper.getType()) {
                     case PLUS:
                         return Pos(op);
@@ -413,7 +529,7 @@ final class XstsExpression {
         @Override
         public Expr<?> visitAccessorExpr(final AccessorExprContext ctx) {
             if (!ctx.accesses.isEmpty()) {
-                final Expr<?> op = ctx.op.accept(this);
+                final Expr<?> op = visitTyped(ctx.op, null);
                 return createAccessExpr(op, ctx.accesses);
             } else {
                 return visitChildren(ctx);
@@ -445,7 +561,8 @@ final class XstsExpression {
             checkArgument(op.getType() instanceof ArrayType);
             @SuppressWarnings("unchecked")
             final Expr<ArrayType<T1, T2>> array = (Expr<ArrayType<T1, T2>>) op;
-            final Expr<T1> index = cast(ctx.index.accept(this), array.getType().getIndexType());
+            final T1 indexType = array.getType().getIndexType();
+            final Expr<T1> index = cast(visitTyped(ctx.index, indexType), indexType);
             return Read(array, index);
         }
 
@@ -454,8 +571,10 @@ final class XstsExpression {
             checkArgument(op.getType() instanceof ArrayType);
             @SuppressWarnings("unchecked")
             final Expr<ArrayType<T1, T2>> array = (Expr<ArrayType<T1, T2>>) op;
-            final Expr<T1> index = cast(ctx.index.accept(this), array.getType().getIndexType());
-            final Expr<T2> elem = cast(ctx.elem.accept(this), array.getType().getElemType());
+            final T1 indexType = array.getType().getIndexType();
+            final T2 elemType = array.getType().getElemType();
+            final Expr<T1> index = cast(visitTyped(ctx.index, indexType), indexType);
+            final Expr<T2> elem = cast(visitTyped(ctx.elem, elemType), elemType);
             return Write(array, index, elem);
         }
 
@@ -470,9 +589,312 @@ final class XstsExpression {
         }
 
         @Override
-        public IntLitExpr visitIntLitExpr(final IntLitExprContext ctx) {
+        public Expr<?> visitIntLitExpr(final IntLitExprContext ctx) {
             final var value = new BigInteger(ctx.value.getText());
-            return Int(value);
+            if (expectedType instanceof FpType fpType) {
+                return FpUtils.fromString(ctx.value.getText(), fpType);
+            } else if (expectedType instanceof RatType) {
+                return Rat(value, BigInteger.ONE);
+            } else {
+                return Int(value);
+            }
+        }
+
+        @Override
+        public Expr<?> visitDecLitExpr(final DecLitExprContext ctx) {
+            final String text = ctx.value.getText();
+            if (expectedType instanceof FpType fpType) {
+                return FpUtils.fromString(text, fpType);
+            } else {
+                final BigDecimal value = new BigDecimal(text);
+                if (value.scale() > 0) {
+                    return Rat(value.unscaledValue(), BigInteger.TEN.pow(value.scale()));
+                } else {
+                    return Rat(
+                            value.unscaledValue().multiply(BigInteger.TEN.pow(-value.scale())),
+                            BigInteger.ONE);
+                }
+            }
+        }
+
+        @Override
+        public Expr<?> visitNanExpr(final NanExprContext ctx) {
+            return FpExprs.NaN(expectedFpType(ctx, "nan"));
+        }
+
+        @Override
+        public Expr<?> visitInfExpr(final InfExprContext ctx) {
+            return FpExprs.PositiveInfinity(expectedFpType(ctx, "inf"));
+        }
+
+        private FpType expectedFpType(final ParserRuleContext ctx, final String literal) {
+            if (expectedType instanceof FpType fpType) {
+                return fpType;
+            }
+            throw new ParseException(
+                    ctx,
+                    "Cannot infer the floating-point type of '"
+                            + literal
+                            + "' from its context; use it where an fp value is expected");
+        }
+
+        @Override
+        public Expr<?> visitBvLitExpr(final BvLitExprContext ctx) {
+            final String[] sizeAndContent = ctx.value.getText().split("'");
+            final int size = Integer.parseInt(sizeAndContent[0]);
+            if (size <= 0) {
+                throw new ParseException(ctx, "Bitvector size must be positive");
+            }
+            final char base = sizeAndContent[1].charAt(0);
+            final String digits = sizeAndContent[1].substring(1);
+            BigInteger value =
+                    switch (base) {
+                        case 'b' -> new BigInteger(digits, 2);
+                        case 'x' -> new BigInteger(digits, 16);
+                        default -> new BigInteger(digits);
+                    };
+            final BigInteger bound = BigInteger.TWO.pow(size);
+            final BigInteger lowerBound =
+                    base == 'd' ? BigInteger.TWO.pow(size - 1).negate() : BigInteger.ZERO;
+            if (value.compareTo(lowerBound) < 0 || value.compareTo(bound) >= 0) {
+                throw new ParseException(
+                        ctx, "The literal cannot be represented on " + size + " bits");
+            }
+            if (value.signum() < 0) {
+                value = value.add(bound);
+            }
+            return BvUtils.bigIntegerToNeutralBvLitExpr(value, size);
+        }
+
+        @Override
+        public Expr<?> visitBuiltinExpr(final BuiltinExprContext ctx) {
+            final String name = ctx.func.getText();
+            final FpRoundingMode roundingMode = getRoundingMode(ctx, name);
+            try {
+                return createBuiltinExpr(ctx, name, roundingMode);
+            } catch (ParseException e) {
+                throw e;
+            } catch (RuntimeException e) {
+                throw new ParseException(
+                        ctx, "Invalid arguments for " + name + ": " + e.getMessage());
+            }
+        }
+
+        private FpRoundingMode getRoundingMode(final BuiltinExprContext ctx, final String name) {
+            if (ctx.roundingMode == null) {
+                return FpRoundingMode.getDefaultRoundingMode();
+            }
+            if (!ROUNDING_BUILTINS.contains(name)) {
+                throw new ParseException(ctx, name + " does not take a rounding mode");
+            }
+            try {
+                return FpRoundingMode.valueOf(ctx.roundingMode.getText());
+            } catch (IllegalArgumentException e) {
+                throw new ParseException(
+                        ctx,
+                        "Unknown rounding mode '"
+                                + ctx.roundingMode.getText()
+                                + "', expected one of "
+                                + Arrays.toString(FpRoundingMode.values()));
+            }
+        }
+
+        private Expr<?> createBuiltinExpr(
+                final BuiltinExprContext ctx, final String name, final FpRoundingMode rm) {
+            switch (name) {
+                case "bvnot":
+                    return BvExprs.Not(castBv(bvArgs(ctx, 1).get(0)));
+                case "bvand":
+                case "bvor":
+                case "bvxor":
+                case "bvshl":
+                case "bvashr":
+                case "bvlshr":
+                case "bvrol":
+                case "bvror":
+                case "bvudiv":
+                case "bvsdiv":
+                case "bvsmod":
+                case "bvurem":
+                case "bvsrem":
+                case "bvult":
+                case "bvule":
+                case "bvugt":
+                case "bvuge":
+                case "bvslt":
+                case "bvsle":
+                case "bvsgt":
+                case "bvsge":
+                case "bvconcat":
+                    {
+                        final List<Expr<?>> args = bvArgs(ctx, 2);
+                        return createBvBinaryExpr(name, castBv(args.get(0)), castBv(args.get(1)));
+                    }
+                case "bvextract":
+                    {
+                        checkArity(ctx, 3);
+                        final Expr<BvType> bitvec = castBv(visitTyped(exprArg(ctx, 0), null));
+                        final IntLitExpr from = intLitArg(ctx, 1);
+                        final IntLitExpr until = intLitArg(ctx, 2);
+                        if (until.getValue()
+                                        .compareTo(BigInteger.valueOf(bitvec.getType().getSize()))
+                                > 0) {
+                            throw new ParseException(
+                                    ctx, "Extract upper bound is larger than the bitvector size");
+                        }
+                        return BvExprs.Extract(bitvec, from, until);
+                    }
+                case "bvzext":
+                case "bvsext":
+                    {
+                        checkArity(ctx, 2);
+                        final Expr<BvType> bitvec = castBv(visitTyped(exprArg(ctx, 0), null));
+                        final BvTypeContext typeCtx = ctx.args.get(1).bvType();
+                        if (typeCtx == null) {
+                            throw new ParseException(
+                                    ctx, name + " expects a bitvector type as its second argument");
+                        }
+                        final BvType extendType = (BvType) instantiateType(typeCtx);
+                        return name.equals("bvzext")
+                                ? BvExprs.ZExt(bitvec, extendType)
+                                : BvExprs.SExt(bitvec, extendType);
+                    }
+                case "fpisnan":
+                    return FpExprs.IsNan(castFp(fpArgs(ctx, 1, null).get(0)));
+                case "fpabs":
+                    return FpExprs.Abs(castFp(fpArgs(ctx, 1, expectedType).get(0)));
+                case "fpsqrt":
+                    return FpExprs.Sqrt(rm, castFp(fpArgs(ctx, 1, expectedType).get(0)));
+                case "fproundtoint":
+                    return FpExprs.RoundToIntegral(rm, castFp(fpArgs(ctx, 1, expectedType).get(0)));
+                case "fpadd":
+                case "fpsub":
+                case "fpmul":
+                case "fpdiv":
+                case "fprem":
+                case "fpmin":
+                case "fpmax":
+                    {
+                        final List<Expr<?>> args = fpArgs(ctx, 2, expectedType);
+                        return createFpBinaryExpr(
+                                name, rm, castFp(args.get(0)), castFp(args.get(1)));
+                    }
+                case "fptofp":
+                    {
+                        checkArity(ctx, 2);
+                        final Expr<FpType> op = castFp(visitTyped(exprArg(ctx, 0), null));
+                        final FpTypeContext typeCtx = ctx.args.get(1).fpType();
+                        if (typeCtx == null) {
+                            throw new ParseException(
+                                    ctx,
+                                    "fptofp expects a floating-point type as its second argument");
+                        }
+                        final FpType targetType = (FpType) instantiateType(typeCtx);
+                        return FpExprs.ToFp(
+                                rm, op, targetType.getExponent(), targetType.getSignificand());
+                    }
+                default:
+                    throw new ParseException(ctx, "Unknown builtin function '" + name + "'");
+            }
+        }
+
+        private Expr<?> createBvBinaryExpr(
+                final String name, final Expr<BvType> leftOp, final Expr<BvType> rightOp) {
+            return switch (name) {
+                case "bvand" -> BvExprs.And(List.of(leftOp, rightOp));
+                case "bvor" -> BvExprs.Or(List.of(leftOp, rightOp));
+                case "bvxor" -> BvExprs.Xor(List.of(leftOp, rightOp));
+                case "bvshl" -> BvExprs.ShiftLeft(leftOp, rightOp);
+                case "bvashr" -> BvExprs.ArithShiftRight(leftOp, rightOp);
+                case "bvlshr" -> BvExprs.LogicShiftRight(leftOp, rightOp);
+                case "bvrol" -> BvExprs.RotateLeft(leftOp, rightOp);
+                case "bvror" -> BvExprs.RotateRight(leftOp, rightOp);
+                case "bvudiv" -> BvExprs.UDiv(leftOp, rightOp);
+                case "bvsdiv" -> BvExprs.SDiv(leftOp, rightOp);
+                case "bvsmod" -> BvExprs.SMod(leftOp, rightOp);
+                case "bvurem" -> BvExprs.URem(leftOp, rightOp);
+                case "bvsrem" -> BvExprs.SRem(leftOp, rightOp);
+                case "bvult" -> BvExprs.ULt(leftOp, rightOp);
+                case "bvule" -> BvExprs.ULeq(leftOp, rightOp);
+                case "bvugt" -> BvExprs.UGt(leftOp, rightOp);
+                case "bvuge" -> BvExprs.UGeq(leftOp, rightOp);
+                case "bvslt" -> BvExprs.SLt(leftOp, rightOp);
+                case "bvsle" -> BvExprs.SLeq(leftOp, rightOp);
+                case "bvsgt" -> BvExprs.SGt(leftOp, rightOp);
+                case "bvsge" -> BvExprs.SGeq(leftOp, rightOp);
+                case "bvconcat" -> BvExprs.Concat(List.of(leftOp, rightOp));
+                default -> throw new AssertionError(name);
+            };
+        }
+
+        private Expr<?> createFpBinaryExpr(
+                final String name,
+                final FpRoundingMode rm,
+                final Expr<FpType> leftOp,
+                final Expr<FpType> rightOp) {
+            return switch (name) {
+                case "fpadd" -> FpExprs.Add(rm, List.of(leftOp, rightOp));
+                case "fpsub" -> FpExprs.Sub(rm, leftOp, rightOp);
+                case "fpmul" -> FpExprs.Mul(rm, List.of(leftOp, rightOp));
+                case "fpdiv" -> FpExprs.Div(rm, leftOp, rightOp);
+                case "fprem" -> FpExprs.Rem(leftOp, rightOp);
+                case "fpmin" -> FpExprs.Min(leftOp, rightOp);
+                case "fpmax" -> FpExprs.Max(leftOp, rightOp);
+                default -> throw new AssertionError(name);
+            };
+        }
+
+        private void checkArity(final BuiltinExprContext ctx, final int arity) {
+            if (ctx.args.size() != arity) {
+                throw new ParseException(
+                        ctx,
+                        ctx.func.getText()
+                                + " expects "
+                                + arity
+                                + " arguments, got "
+                                + ctx.args.size());
+            }
+        }
+
+        private ExprContext exprArg(final BuiltinExprContext ctx, final int i) {
+            final ExprContext expr = ctx.args.get(i).expr();
+            if (expr == null) {
+                throw new ParseException(
+                        ctx, ctx.func.getText() + " expects an expression as argument " + (i + 1));
+            }
+            return expr;
+        }
+
+        private List<ExprContext> exprArgs(final BuiltinExprContext ctx, final int arity) {
+            checkArity(ctx, arity);
+            final List<ExprContext> args = new ArrayList<>();
+            for (int i = 0; i < arity; i++) {
+                args.add(exprArg(ctx, i));
+            }
+            return args;
+        }
+
+        private List<Expr<?>> bvArgs(final BuiltinExprContext ctx, final int arity) {
+            return exprArgs(ctx, arity).stream()
+                    .<Expr<?>>map(arg -> visitTyped(arg, null))
+                    .toList();
+        }
+
+        private List<Expr<?>> fpArgs(
+                final BuiltinExprContext ctx, final int arity, final Type hint) {
+            return visitUnified(exprArgs(ctx, arity), hint);
+        }
+
+        private IntLitExpr intLitArg(final BuiltinExprContext ctx, final int i) {
+            if (visitTyped(exprArg(ctx, i), null) instanceof IntLitExpr intLit) {
+                return intLit;
+            }
+            throw new ParseException(
+                    ctx, ctx.func.getText() + " expects an integer literal as argument " + (i + 1));
+        }
+
+        private Type instantiateType(final ParserRuleContext typeCtx) {
+            return typeCtx.accept(new XstsType.TypeCreatorVisitor(typeTable, env));
         }
 
         @Override
@@ -487,30 +909,40 @@ final class XstsExpression {
             checkArgument(ctx.valueExpr.size() > 0 || ctx.indexType != null);
             checkNotNull(ctx.elseExpr);
 
-            final T1 indexType;
-            final T2 valueType;
+            final ArrayType<?, ?> expectedArrayType =
+                    expectedType instanceof ArrayType<?, ?> arrayType ? arrayType : null;
+            final Type explicitIndexType =
+                    ctx.indexType != null
+                            ? new XstsType(typeTable, ctx.indexType).instantiate(env)
+                            : null;
+            final Type indexHint =
+                    explicitIndexType != null
+                            ? explicitIndexType
+                            : expectedArrayType != null ? expectedArrayType.getIndexType() : null;
+            final Type valueHint =
+                    expectedArrayType != null ? expectedArrayType.getElemType() : null;
 
-            if (ctx.indexType != null) {
-                indexType = (T1) new XstsType(typeTable, ctx.indexType).instantiate(env);
-            } else {
-                indexType = (T1) ctx.indexExpr.get(0).accept(this).getType();
-            }
-            valueType = (T2) ctx.elseExpr.accept(this).getType();
+            final List<Expr<?>> indices = visitUnified(ctx.indexExpr, indexHint);
+            final List<ParseTree> valueCtxs = new ArrayList<>(ctx.valueExpr);
+            valueCtxs.add(ctx.elseExpr);
+            final List<Expr<?>> values = visitUnified(valueCtxs, valueHint);
+
+            final T1 indexType =
+                    explicitIndexType != null
+                            ? (T1) explicitIndexType
+                            : (T1) indices.get(0).getType();
+            final T2 valueType = (T2) values.get(values.size() - 1).getType();
 
             final List<Tuple2<Expr<T1>, Expr<T2>>> elems =
                     IntStream.range(0, ctx.indexExpr.size())
                             .mapToObj(
                                     i ->
                                             Tuple2.of(
-                                                    cast(
-                                                            ctx.indexExpr.get(i).accept(this),
-                                                            indexType),
-                                                    cast(
-                                                            ctx.valueExpr.get(i).accept(this),
-                                                            valueType)))
+                                                    cast(indices.get(i), indexType),
+                                                    cast(values.get(i), valueType)))
                             .collect(Collectors.toUnmodifiableList());
 
-            final Expr<T2> elseExpr = cast(ctx.elseExpr.accept(this), valueType);
+            final Expr<T2> elseExpr = cast(values.get(values.size() - 1), valueType);
             return simplify(ArrayInit(elems, elseExpr, ArrayType.of(indexType, valueType)));
         }
 
@@ -535,7 +967,7 @@ final class XstsExpression {
 
         @Override
         public Expr<?> visitParenExpr(final ParenExprContext ctx) {
-            return ctx.op.accept(this);
+            return visitTyped(ctx.op, expectedType);
         }
     }
 }

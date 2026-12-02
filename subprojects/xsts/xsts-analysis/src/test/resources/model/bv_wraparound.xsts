@@ -1,0 +1,10 @@
+var b : bv[8] = 8'd250
+
+trans {
+    assume b != 8'd0;
+    b := b + 8'd3;
+}
+
+init {}
+
+env {}

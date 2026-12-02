@@ -1,0 +1,11 @@
+var r : rational = 0.0
+var third : rational = 1/3
+
+trans {
+    assume r < 5;
+    r := r + 0.5;
+}
+
+init {}
+
+env {}
