@@ -78,6 +78,7 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssGeneralizerKind
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssQuantifiedPredicates
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssTreeAbstraction
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUndecidedQueryException
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUnprovenTerminationException
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.FastestCheckerSelectionStrategy
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.FinisherCheckerSelectionStrategy
@@ -108,6 +109,7 @@ import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SpinePortDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cut
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cutBlock
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.getStatistics
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.instrumentBlocks
 import hu.bme.mit.theta.xcfa.analysis.isInlined
 import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.cli.XcfaCli
@@ -142,15 +144,19 @@ import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Blocks only search for error locations, so a property must be rewritten to one by a pass first;
- * any other would be reported SAFE unchecked.
+ * Blocks only search for error locations, so a property must be rewritten to one by a pass first,
+ * before the decomposition or on each block after it ([instrumentsBlocks]); any other would be
+ * reported SAFE unchecked. Termination is checked by a liveness check in every block
+ * ([checkingTermination]).
  */
 fun checkDssSupports(property: XcfaProperty) =
   check(
     property.verifiedProperty == ErrorDetection.ERROR_LOCATION ||
-      property.verifiedProperty == ErrorDetection.NO_ASSERTION_VIOLATION
+      property.verifiedProperty == ErrorDetection.NO_ASSERTION_VIOLATION ||
+      property.verifiedProperty == ErrorDetection.TERMINATION ||
+      instrumentsBlocks(property)
   ) {
-    "DSS only checks properties reducible to error-location reachability, not " +
+    "DSS only checks properties reducible to error-location reachability, and termination, not " +
       "${property.verifiedProperty} (input property ${property.inputProperty})"
   }
 
@@ -194,7 +200,14 @@ fun getDssChecker(
   parseContext: ParseContext,
   logger: Logger,
 ): SafetyChecker<Proof, Cex, XcfaPrec<*>> = SafetyChecker { _ ->
-  val xcfa = withSharedMemory(inputXcfa)
+  val property = config.inputConfig.property
+  checkDssSupports(property)
+  // The checks are added to the finished blocks, so they do not shape the decomposition
+  val instrumented = instrumentsBlocks(property)
+  val termination = property.verifiedProperty == ErrorDetection.TERMINATION
+  // The blocks convert their dereferences themselves, after their checks
+  val plainXcfa = if (instrumented) inputXcfa else withSharedMemory(inputXcfa)
+  if (instrumented) property.transformSpecification(ErrorDetection.ERROR_LOCATION)
   val dssConfig =
     (config.backendConfig.specConfig as DssConfig).forArithmetic(parseContext.arithmeticTraits)
   logger.write(
@@ -203,19 +216,26 @@ fun getDssChecker(
     dssConfig.solver,
     dssConfig.fallbackSolver,
   )
-  checkDssSupports(config.inputConfig.property)
   val cutDecomposition = decompositionOf(cutStrategyOf(dssConfig), dssConfig)
-  val procedure =
-    (if (xcfa.isInlined) xcfa.initProcedures.singleOrNull()?.first
-    else xcfa.procedures.singleOrNull())
+  val plainProcedure =
+    (if (plainXcfa.isInlined) plainXcfa.initProcedures.singleOrNull()?.first
+    else plainXcfa.procedures.singleOrNull())
       ?: error(
-        "DSS only supports single-procedure programs so far (found ${xcfa.procedures.size} " +
-          "procedures) - see xcfa-analysis's dss/README.md's Known Limitations."
+        "DSS only supports single-procedure programs so far (found " +
+          "${plainXcfa.procedures.size} procedures) - see xcfa-analysis's dss/README.md's Known " +
+          "Limitations."
       )
 
   val decomposition = decompositionOf(dssConfig.decomposition, dssConfig)
   val direction = dssConfig.direction
-  val reversal = if (direction == DssDirection.FORWARD) null else reverseProgram(xcfa)
+  require(!(instrumented || termination) || direction == DssDirection.FORWARD) {
+    "DSS checks ${property.inputProperty} on the forward blocks only: use --dss-direction FORWARD"
+  }
+  // A cut would put a piece of a loop in a block of its own
+  require(!termination || !dssConfig.cutOnTimeout) {
+    "DSS checks termination on a block graph without cycles, which --dss-cut-on-timeout breaks"
+  }
+  val reversal = if (direction == DssDirection.FORWARD) null else reverseProgram(plainXcfa)
   // Shared block boundaries are where the two directions can meet
   fun backwardOf(forward: BlockGraph?): BlockGraph? =
     reversal?.let {
@@ -227,7 +247,7 @@ fun getDssChecker(
     }
   var forwardGraph: BlockGraph? =
     if (direction == DssDirection.BACKWARD) null
-    else decomposition.decompose(procedure).also { it.checkConsistency() }
+    else decomposition.decompose(plainProcedure).also { it.checkConsistency() }
   var backwardGraph: BlockGraph? = backwardOf(forwardGraph)
   // A cut is of a forward block (of a backward one in BACKWARD); BIDIRECTIONAL then rebuilds the
   // backward graph from the forward one, so that the two directions still share their boundaries
@@ -241,6 +261,12 @@ fun getDssChecker(
   }
   val cuts = dssConfig.workerCuts.toMutableList()
   cuts.forEach(::cutBlockAt)
+  // Each block then runs to its exit, so the program terminates if every block does
+  require(!termination || forwardGraph!!.isAcyclic()) {
+    "DSS checks termination on a block graph without cycles, but --dss-decomposition " +
+      "${dssConfig.decomposition} leaves a loop across blocks: use one that keeps every loop " +
+      "inside a block, e.g. NONE"
+  }
   fun graphStatistics() =
     listOfNotNull(forwardGraph, backwardGraph).joinToString(" | ") { "${it.getStatistics()}" }
   logger.write(Logger.Level.INFO, "DSS block graph statistics: %s\n", graphStatistics())
@@ -350,46 +376,52 @@ fun getDssChecker(
     else CexMonitorOptions.CHECK
   val checkers: List<CheckerFactory> =
     blockCheckers(dssConfig, solver) { backend, domain, blockSolver ->
-      val blockConfig =
-        if (backend == Backend.CEGAR)
-          getDefaultPredCegarConfig(
-              domain.domain,
-              blockSolver ?: solver,
-              cexMonitor,
-              dssConfig.cegarRefinement,
-            )
-            .also { config ->
-              (config.backendConfig.specConfig as CegarConfig).abstractorConfig.search =
-                dssConfig.cegarSearch
+        val blockConfig =
+          if (backend == Backend.CEGAR)
+            getDefaultPredCegarConfig(
+                domain.domain,
+                blockSolver ?: solver,
+                cexMonitor,
+                dssConfig.cegarRefinement,
+              )
+              .also { config ->
+                (config.backendConfig.specConfig as CegarConfig).abstractorConfig.search =
+                  dssConfig.cegarSearch
+              }
+          else
+            getDefaultConfig(backend).also { config ->
+              blockSolver?.let { config.useSolver(it) }
+              val bounded = config.backendConfig.specConfig as BoundedConfig
+              // Postconditions and witness invariants must be over program variables
+              bounded.interpolateProof = dssConfig.interpolateBoundedProofs
+              // The block's exit must survive the encoding: its states are the postcondition
+              bounded.blockEncoding = dssConfig.blockEncoding
+              bounded.blockEncodingKeepsExits = dssConfig.blockEncoding
             }
-        else
-          getDefaultConfig(backend).also { config ->
-            blockSolver?.let { config.useSolver(it) }
-            val bounded = config.backendConfig.specConfig as BoundedConfig
-            // Postconditions and witness invariants must be over program variables
-            bounded.interpolateProof = dssConfig.interpolateBoundedProofs
-            // The block's exit must survive the encoding: its states are the postcondition
-            bounded.blockEncoding = dssConfig.blockEncoding
-            bounded.blockEncodingKeepsExits = dssConfig.blockEncoding
-          }
-      return@blockCheckers { blockXcfa: XCFA ->
-        if (backend == Backend.CEGAR) {
-          val cegar =
-            getCegarChecker(
-              blockXcfa,
-              mcm,
-              parseContext,
-              blockConfig,
-              blockLogger,
-              keepProofTree =
-                dssConfig.treePostcondition ||
-                  dssConfig.violationConditions == DssViolationConditions.GRAPH_PATHS,
+        return@blockCheckers { blockXcfa: XCFA ->
+          if (backend == Backend.CEGAR) {
+            val cegar =
+              getCegarChecker(
+                blockXcfa,
+                mcm,
+                parseContext,
+                blockConfig,
+                blockLogger,
+                keepProofTree =
+                  dssConfig.treePostcondition ||
+                    dssConfig.violationConditions == DssViolationConditions.GRAPH_PATHS,
+              )
+            if (domain == DssCegarDomain.EXPL) adaptExplChecker(cegar) else cegar
+          } else
+            adaptBoundedChecker(
+              getBoundedChecker(blockXcfa, parseContext, blockConfig, blockLogger)
             )
-          if (domain == DssCegarDomain.EXPL) adaptExplChecker(cegar) else cegar
-        } else
-          adaptBoundedChecker(getBoundedChecker(blockXcfa, parseContext, blockConfig, blockLogger))
+        }
       }
-    }
+      .let { factories ->
+        if (!termination) factories
+        else factories.map { checkingTermination(it, solver, parseContext, mcm, blockLogger) }
+      }
   val selectionStrategy: DssCheckerSelectionStrategy =
     when (dssConfig.checkerSelection) {
       DssCheckerSelectionMethod.ROUND_ROBIN -> RoundRobinCheckerSelectionStrategy()
@@ -412,15 +444,38 @@ fun getDssChecker(
   val bidirectional = direction == DssDirection.BIDIRECTIONAL
   val forwardIndex = if (forwardGraph != null) 0 else null
   val backwardIndex = if (backwardGraph == null) null else if (forwardGraph == null) 0 else 1
-  val forwardCodec by lazy { DssExprCodec(xcfa) }
   val backwardCodec by lazy { DssExprCodec(reversal!!.xcfa) }
   val processWitnesses = ConcurrentHashMap<String, DssBlockWitness>()
   var meeting: DssMeetingActor? = null
   var conjectures: DssConjectureActor? = null
   var finished: DssRun? = null
+  // With [instrumented], the program of the instrumented blocks; it is rebuilt after every cut
+  var xcfa = plainXcfa
+  var procedure = plainProcedure
+  var runForwardGraph: BlockGraph? = null
   // A cut starts the run over: the other blocks' summaries were computed for the old graphs
   while (finished == null) {
-    val forward = forwardGraph
+    val forward =
+      forwardGraph?.let { plain ->
+        if (!instrumented) plain
+        else {
+          val passes = dssBlockPasses(property, parseContext, plainXcfa, logger)
+          val program = instrumentBlocks(plainXcfa, plainProcedure, plain, passes)
+          xcfa = program.xcfa
+          procedure = program.procedure
+          logger.write(
+            Logger.Level.INFO,
+            "DSS instrumented block sizes (locations/labels): %s\n",
+            program.graph.blocks.joinToString(" ") {
+              "${it.id}=${CutSizeMeasure.LOCATIONS.of(it)}/${CutSizeMeasure.LABELS.of(it)}"
+            },
+          )
+          program.graph
+        }
+      }
+    runForwardGraph = forward
+    val runXcfa = xcfa
+    val forwardCodec by lazy { DssExprCodec(runXcfa) }
     val backward = backwardGraph
     val cutGraph = forward ?: backward!!
     behaviors.clear()
@@ -578,7 +633,10 @@ fun getDssChecker(
       val causes = generateSequence<Throwable>(e) { it.cause }
       val request = causes.filterIsInstance<DssBlockCutRequest>().firstOrNull()
       if (request == null) {
-        val undecided = causes.firstOrNull { it is DssUndecidedQueryException } ?: throw e
+        val undecided =
+          causes.firstOrNull {
+            it is DssUndecidedQueryException || it is DssUnprovenTerminationException
+          } ?: throw e
         logger.write(Logger.Level.RESULT, "%s\n", undecided.message)
         return@SafetyChecker SafetyResult.unknown()
       }
@@ -610,6 +668,7 @@ fun getDssChecker(
     }
   }
   val dssRun = checkNotNull(finished)
+  if (instrumented) forwardGraph = runForwardGraph
   // Blocks cut in place: the graph the run ended with is the one the witnesses are about
   dssRun.blockGraphs.singleOrNull()?.let { graph ->
     if (forwardGraph != null) forwardGraph = graph else backwardGraph = graph
@@ -637,6 +696,8 @@ fun getDssChecker(
         }
       )
     DssResult.UNSAFE -> {
+      // Blocks report no run that does not terminate, so this rests on an error location
+      if (termination) return@SafetyChecker SafetyResult.unknown()
       val initial =
         ImmutableValuation.from(
           xcfa.globalVars

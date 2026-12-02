@@ -72,6 +72,21 @@ class BlockGraph(val blocks: Set<Block>) {
     }
   }
 
+  /** Whether no block reaches itself, i.e. every loop of the program is inside one block. */
+  fun isAcyclic(): Boolean {
+    val done = HashSet<String>()
+    val onPath = HashSet<String>()
+    fun visit(id: String): Boolean {
+      if (id in done) return true
+      if (!onPath.add(id)) return false
+      val acyclic = requireBlock(id).successorIds.all(::visit)
+      onPath.remove(id)
+      done.add(id)
+      return acyclic
+    }
+    return blocks.all { visit(it.id) }
+  }
+
   /** Keeps the ids of two networks of one run apart. */
   fun withIdPrefix(prefix: String): BlockGraph =
     BlockGraph(

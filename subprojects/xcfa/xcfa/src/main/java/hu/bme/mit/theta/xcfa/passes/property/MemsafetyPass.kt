@@ -92,8 +92,26 @@ import java.util.Optional
  *   This property is violated if Valgrind reports 'definitely lost'.)
  *     - inserted check: we keep track of variables.
  */
-class MemsafetyPass(private val property: XcfaProperty, private val parseContext: ParseContext) :
-  ProcedurePass {
+class MemsafetyPass
+@JvmOverloads
+constructor(
+  private val property: XcfaProperty,
+  private val parseContext: ParseContext,
+  private val stage: Stage = Stage.WHOLE,
+  /** The [staticObjectSizes] of the whole program, which a [Stage.BLOCK] part cannot tell. */
+  private val programStaticSizes: Map<LitExpr<*>, LitExpr<*>>? = null,
+) : ProcedurePass {
+
+  /**
+   * The checks can be added to the parts of a program separately (DSS's blocks): [PREPARE] does on
+   * the whole program what needs all of it, the ghosts and the errors' redirection, and [BLOCK]
+   * then adds the checks to one part. A [BLOCK] part checks for leaks iff it has a final location.
+   */
+  enum class Stage {
+    WHOLE,
+    PREPARE,
+    BLOCK,
+  }
 
   companion object {
     /** On a dereference: how many further address units its one guard covers. */
@@ -103,31 +121,116 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     const val GUARD_COVERED = "memsafetyGuardCovered"
 
     private const val STATIC_SIZES_KEY = "staticObjectSizes"
+
+    private const val BASE_PREFIX = "__theta_base_"
+
+    /**
+     * The start and size of each object of [xcfa] when these are constants, as a [Stage.BLOCK] part
+     * needs them; see [staticSizes].
+     */
+    fun staticObjectSizes(xcfa: XCFA, parseContext: ParseContext): Map<LitExpr<*>, LitExpr<*>>? {
+      fun ghost(name: String) =
+        xcfa.globalVars.map { it.wrappedVar }.firstOrNull { it.name == name }
+      val ptrSize = ghost("__theta_ptr_size") ?: return null
+      return collectStaticSizes(
+        parseContext,
+        ptrSize,
+        listOfNotNull(ptrSize, ghost(OBJ_EXTENT_VAR), ghost(OBJ_HEAP_VAR)),
+        xcfa.procedures.flatMap { it.edges },
+        xcfa.initProcedures.singleOrNull()?.first?.initLoc,
+      )
+    }
+
+    private fun collectStaticSizes(
+      parseContext: ParseContext,
+      ptrSize: VarDecl<*>,
+      ghosts: List<VarDecl<*>>,
+      edges: List<XcfaEdge>,
+      initLoc: XcfaLocation?,
+    ): Map<LitExpr<*>, LitExpr<*>>? {
+      fun XcfaLabel.isFree() = this is InvokeLabel && name == "free"
+      val pass = PtrSizeToMemoryPass(parseContext)
+      if (
+        !PtrSizeToMemoryPass.enabled ||
+          FunctionIds.hasIndirectCall() ||
+          edges.any { edge -> edge.getFlatLabels().any { it.isFree() } }
+      )
+        return null
+      var loc = initLoc ?: return null
+      val sizes = mutableMapOf<LitExpr<*>, LitExpr<*>>()
+      val entry = mutableSetOf<XcfaLabel>()
+      val seen = mutableSetOf(loc)
+      while (loc.outgoingEdges.size == 1) {
+        val edge = loc.outgoingEdges.first()
+        edge.getFlatLabels().forEach { label ->
+          val assign = (label as? StmtLabel)?.stmt as? AssignStmt<*>
+          if (assign?.varDecl in ghosts) {
+            val cells = assign!!.expr.let { with(pass) { it.constantCells(assign.varDecl) } }
+            if (cells != null) {
+              entry.add(label)
+              if (assign.varDecl == ptrSize) sizes.putAll(cells)
+            }
+          }
+        }
+        loc = edge.target
+        if (!seen.add(loc)) break
+      }
+      val onlyOnEntry =
+        edges.none { edge ->
+          edge.getFlatLabels().any { label ->
+            label !in entry &&
+              label.collectVarsWithAccessType().any { (variable, access) ->
+                variable in ghosts && access.isWritten
+              }
+          }
+        }
+      return sizes.takeIf { onlyOnEntry }
+    }
   }
 
   override fun run(builder: XcfaProcedureBuilder): XcfaProcedureBuilder {
-    if (!parseContext.isCheckMemsafety) return blockNullDerefs(builder)
-
-    breakUpErrors(builder)
-
-    // The deref check bounds addresses by the allocation counter, so it must exist even when the
-    // program allocates nothing at runtime; seeding it also registers the static slots.
-    if (parseContext.memoryModel.flatAddressing()) {
-      builder.parent.ensureMallocVar(parseContext, pointerType)
-      trackBases(builder)
+    if (!parseContext.isCheckMemsafety) {
+      return if (stage == Stage.BLOCK) builder else blockNullDerefs(builder)
     }
+    val entryPoint = builder in builder.parent.getInitProcedures().map { it.first }
+
+    if (stage != Stage.BLOCK) {
+      breakUpErrors(builder)
+
+      // The deref check bounds addresses by the allocation counter, so it must exist even when
+      // the program allocates nothing at runtime; seeding it also registers the static slots.
+      if (parseContext.memoryModel.flatAddressing()) {
+        builder.parent.ensureMallocVar(parseContext, pointerType)
+        trackBases(builder)
+      }
+      if (entryPoint) refuseEnvironmentPointers(builder)
+    }
+    if (stage == Stage.PREPARE) {
+      if (entryPoint) anyBaseVar(builder)
+      return builder
+    }
+    if (stage == Stage.BLOCK && parseContext.memoryModel.flatAddressing()) recoverBases(builder)
 
     annotateFree(builder)
 
     annotateDeref(builder)
 
-    if (builder in builder.parent.getInitProcedures().map { it.first }) {
-      refuseEnvironmentPointers(builder)
+    if (if (stage == Stage.BLOCK) builder.finalLoc.isPresent else entryPoint) {
       annotateLost(builder)
     }
 
     property.transformSpecification(ErrorDetection.ERROR_LOCATION)
     return builder
+  }
+
+  /** The ghost bases [trackBases] gave the locals on the whole program, found by their names. */
+  private fun recoverBases(builder: XcfaProcedureBuilder) {
+    val byName = builder.getVars().associateBy { it.name }
+    for (ghost in builder.getVars()) {
+      if (!ghost.name.startsWith(BASE_PREFIX)) continue
+      val local = byName[ghost.name.removePrefix(BASE_PREFIX).substringBeforeLast('_')]
+      if (local != null) bases[local] = ghost
+    }
   }
 
   private val pointerType = CPointer(null, null, parseContext)
@@ -640,7 +743,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
   private var baseCount = 0
 
   private fun ghostOf(builder: XcfaProcedureBuilder, v: VarDecl<*>): VarDecl<*> =
-    Var("__theta_base_${v.name}_${baseCount++}", pointerType.smtType).also(builder::addVar)
+    Var("$BASE_PREFIX${v.name}_${baseCount++}", pointerType.smtType).also(builder::addVar)
 
   private fun stripCasts(e: Expr<*>): Expr<*> =
     if (e is BvZExtExpr || e is BvSExtExpr || e is BvExtractExpr) stripCasts(e.ops[0]) else e
@@ -727,47 +830,20 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
    */
   @Suppress("UNCHECKED_CAST")
   private fun staticSizes(xcfa: XcfaBuilder): Map<LitExpr<*>, LitExpr<*>>? =
-    (xcfa.metaData.getOrPut(STATIC_SIZES_KEY) { Optional.ofNullable(collectStaticSizes(xcfa)) }
-        as Optional<Map<LitExpr<*>, LitExpr<*>>>)
-      .orElse(null)
-
-  private fun collectStaticSizes(xcfa: XcfaBuilder): Map<LitExpr<*>, LitExpr<*>>? {
-    val ghosts = listOfNotNull(xcfa.getPtrSizeVar(), xcfa.getObjExtentVar(), xcfa.getObjHeapVar())
-    val pass = PtrSizeToMemoryPass(parseContext)
-    val labels = xcfa.getProcedures().flatMap { p -> p.getEdges().map { it to p } }
-    if (
-      !PtrSizeToMemoryPass.enabled ||
-        FunctionIds.hasIndirectCall() ||
-        labels.any { (edge, _) -> edge.getFlatLabels().any(::free) }
-    )
-      return null
-    val (init, _) = xcfa.getInitProcedures().singleOrNull() ?: return null
-    val sizes = mutableMapOf<LitExpr<*>, LitExpr<*>>()
-    val entry = mutableSetOf<XcfaLabel>()
-    var loc = init.initLoc
-    val seen = mutableSetOf(loc)
-    while (loc.outgoingEdges.size == 1) {
-      val edge = loc.outgoingEdges.first()
-      edge.getFlatLabels().forEach { label ->
-        val assign = (label as? StmtLabel)?.stmt as? AssignStmt<*>
-        if (assign?.varDecl in ghosts) {
-          val cells = assign!!.expr.let { with(pass) { it.constantCells(assign.varDecl) } }
-          if (cells != null) {
-            entry.add(label)
-            if (assign.varDecl == xcfa.getPtrSizeVar()) sizes.putAll(cells)
-          }
-        }
-      }
-      loc = edge.target
-      if (!seen.add(loc)) break
-    }
-    val onlyOnEntry =
-      labels.none { (edge, _) -> edge.getFlatLabels().any { it !in entry && it.writesAny(ghosts) } }
-    return sizes.takeIf { onlyOnEntry }
-  }
-
-  private fun XcfaLabel.writesAny(ghosts: List<VarDecl<*>>): Boolean =
-    collectVarsWithAccessType().any { (variable, access) -> variable in ghosts && access.isWritten }
+    if (stage == Stage.BLOCK) programStaticSizes
+    else
+      (xcfa.metaData.getOrPut(STATIC_SIZES_KEY) {
+          Optional.ofNullable(
+            collectStaticSizes(
+              parseContext,
+              xcfa.getPtrSizeVar(),
+              listOfNotNull(xcfa.getPtrSizeVar(), xcfa.getObjExtentVar(), xcfa.getObjHeapVar()),
+              xcfa.getProcedures().flatMap { it.getEdges() },
+              xcfa.getInitProcedures().singleOrNull()?.first?.initLoc,
+            )
+          )
+        } as Optional<Map<LitExpr<*>, LitExpr<*>>>)
+        .orElse(null)
 
   /** [size] as the array holds it, size + 1 (see allocate). */
   private fun inObject(address: Expr<*>, start: LitExpr<*>, size: LitExpr<*>): Expr<BoolType> {
@@ -812,6 +888,16 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     return base
   }
 
+  /** The global the leak check ranges over the heap blocks with. */
+  private fun anyBaseVar(builder: XcfaProcedureBuilder): VarDecl<*> =
+    builder.parent.getVars().find { it.wrappedVar.name == "__ptr" }?.wrappedVar
+      ?: XcfaGlobalVar(
+          Var("__ptr", builder.parent.getPtrSizeVar().type.indexType),
+          pointerType.nullValue,
+        )
+        .also { builder.parent.addVar(it) }
+        .wrappedVar
+
   fun annotateLost(builder: XcfaProcedureBuilder) {
     val errorLoc =
       builder.errorLoc.orElseGet { builder.createErrorLoc().let { builder.errorLoc.get() } }
@@ -821,11 +907,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     builder.addLoc(lostLoc)
 
     val sizeVar = builder.parent.getPtrSizeVar()
-    val anyBase =
-      builder.parent.getVars().find { it.wrappedVar.name == "__ptr" }?.wrappedVar
-        ?: XcfaGlobalVar(Var("__ptr", sizeVar.type.indexType), pointerType.nullValue)
-          .also { builder.parent.addVar(it) }
-          .wrappedVar
+    val anyBase = anyBaseVar(builder)
     // Ranges over heap block starts: the 3k+0 class under multi, the heap ghost under flat.
     // Multiplying
     // by 3 would not stay in the class: on bitvectors it wraps onto every address.

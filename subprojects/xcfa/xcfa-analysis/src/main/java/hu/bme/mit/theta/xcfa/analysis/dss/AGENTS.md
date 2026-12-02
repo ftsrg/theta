@@ -98,6 +98,14 @@ message-passing network with its executors. The `--backend DSS` wiring lives in 
 - Networks of one run need unique block ids (the backward network uses `R.`). A failure reaches
   only its own network (`DssConnection.failureScope`), and a network with a shut-down block is
   never SAFE.
+- Per-block instrumentation (`instrumentBlocks`, README's Properties) runs on the cut plain graph,
+  again after every restart, never on an instrumented graph: a `PROCESS` worker redoes the cuts and
+  instruments once, and the two must agree. That is also why what the passes add is named after its
+  block, not by the passes' counters. The passes run in `CPasses`' order (`dssBlockPasses` in
+  `xcfa-cli`); whatever needs the whole program stays in the frontend (`MemsafetyPass`'s `PREPARE`),
+  and the ghosts it adds must be globals or named locals every block can find.
+- Termination is SAFE only on a block graph without cycles; anything that may add a cycle after the
+  check (a cut) must be refused under it.
 
 ## Change recipes
 - New label kind in a block: violation conditions come from `WpState.wep` on `label.toStmt()`;

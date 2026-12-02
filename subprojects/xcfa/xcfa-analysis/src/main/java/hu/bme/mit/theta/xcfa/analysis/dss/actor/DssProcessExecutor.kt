@@ -19,6 +19,7 @@ import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssBlockCutRequest
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUndecidedQueryException
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUnprovenTerminationException
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.BlockGraph
 import hu.bme.mit.theta.xcfa.model.XcfaLocation
 import java.io.BufferedInputStream
@@ -250,6 +251,8 @@ private class DssWorkerConnection(
     val remote = DssWorkerException("$className in the worker of $blockId: $message", stackTrace)
     return when (className) {
       DssUndecidedQueryException::class.java.name -> DssUndecidedQueryException(remote)
+      DssUnprovenTerminationException::class.java.name ->
+        DssUnprovenTerminationException(remote.message.orEmpty())
       DssBlockCutRequest::class.java.name -> DssBlockCutRequest(blockId, remote)
       else -> remote
     }

@@ -806,10 +806,79 @@ class XcfaCliDssTest {
     assertTrue("\"edges\":[[" in json && "\"successors\":[" in json) { json }
   }
 
+  /** The checks are added to each block after the decomposition, so they are in every block. */
+  @ParameterizedTest
+  @ValueSource(strings = ["LINEAR", "MERGE", "NONE"])
+  fun `memory safety is checked on the blocks of the finished decomposition`(
+    decomposition: String
+  ) {
+    val options = arrayOf("--dss-decomposition", decomposition)
+    val (output, thrown) =
+      runDss(
+        "memsafety_branch_unsafe",
+        *options,
+        "--loglevel",
+        "INFO",
+        property = "valid-memsafety",
+        debug = false,
+      )
+    if (thrown != null) throw AssertionError(output, thrown)
+    assertTrue(output.lines().last { "SafetyResult" in it }.contains("Unsafe")) { output }
+    // The instrumented graph has the blocks of the plain one
+    fun ids(prefix: String) =
+      output
+        .lines()
+        .first { prefix in it }
+        .substringAfter("$prefix: ")
+        .trim()
+        .split(" ")
+        .map { it.substringBefore("=") }
+    assertEquals(
+      ids("DSS block sizes (locations/labels)"),
+      ids("DSS instrumented block sizes (locations/labels)"),
+    )
+    assertTrue(
+      dssVerdict("memsafety_branch", *options, property = "valid-memsafety")
+        .contains("SafetyResult Safe")
+    )
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = ["LINEAR", "NONE"])
+  fun `overflow is checked on the blocks of the finished decomposition`(decomposition: String) {
+    val options = arrayOf("--dss-decomposition", decomposition)
+    assertTrue(
+      dssVerdict("overflow_unsafe", *options, property = "no-overflow")
+        .contains("SafetyResult Unsafe")
+    )
+    assertTrue(
+      dssVerdict("overflow_branch", *options, property = "no-overflow")
+        .contains("SafetyResult Safe")
+    )
+  }
+
   @Test
-  fun `termination is rejected`() {
-    val (output, thrown) = runDss("safe", property = "termination")
-    assertTrue(thrown != null && "not TERMINATION" in output) { output }
+  fun `termination is a liveness check in every block of a graph without cycles`() {
+    val acyclic = arrayOf("--dss-decomposition", "MERGE_ACYCLIC")
+    assertTrue(
+      dssVerdict("termination_const", *acyclic, property = "termination")
+        .contains("SafetyResult Safe")
+    )
+    // A block that may not terminate has no condition to send back, nor one the check cannot decide
+    for (program in listOf("termination_nonterm", "termination_down")) {
+      assertTrue(
+        dssVerdict(program, *acyclic, property = "termination").contains("SafetyResult Unknown")
+      ) {
+        program
+      }
+    }
+  }
+
+  @Test
+  fun `termination is rejected on a block graph with cycles`() {
+    val (output, thrown) =
+      runDss("termination_down", "--dss-decomposition", "MERGE", property = "termination")
+    assertTrue(thrown != null && "without cycles" in output) { output }
   }
 
   @ParameterizedTest

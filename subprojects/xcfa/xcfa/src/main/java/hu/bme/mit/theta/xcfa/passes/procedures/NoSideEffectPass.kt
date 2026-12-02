@@ -22,9 +22,10 @@ import hu.bme.mit.theta.xcfa.passes.splitIf
 
 /**
  * Transforms all ignored calls into nop/skip labels. Requires the ProcedureBuilder be
- * `deterministic`.
+ * `deterministic`. With [keepFree], `free` stays for a memory-safety check that runs later.
  */
-class NoSideEffectPass(val parseContext: ParseContext) : ProcedurePass {
+class NoSideEffectPass(val parseContext: ParseContext, private val keepFree: Boolean = false) :
+  ProcedurePass {
 
   override fun run(builder: XcfaProcedureBuilder): XcfaProcedureBuilder {
     checkNotNull(builder.metaData["deterministic"])
@@ -51,6 +52,7 @@ class NoSideEffectPass(val parseContext: ParseContext) : ProcedurePass {
 
   private fun predicate(label: XcfaLabel): Boolean {
     return label is InvokeLabel &&
+      !(keepFree && label.name == "free") &&
       listOf(
           Regex("sleep"),
           Regex("free"),

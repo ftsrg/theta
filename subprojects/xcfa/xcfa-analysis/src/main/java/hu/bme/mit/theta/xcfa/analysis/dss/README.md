@@ -132,10 +132,31 @@ has not sent anything yet counts as top; a block stops only when a sender repeat
 Termination is not guaranteed, in CPAchecker either: a loop block can keep refuting ever longer
 violation conditions while refinement finds new predicates.
 
+## Properties
+
+Blocks search for error locations, so a property is checked once a pass rewrites it to error-location
+reachability. Assertions are rewritten by the frontend, before the decomposition. Memory safety and
+overflow are rewritten on the finished blocks (`decomposition/BlockInstrumentation.kt`): with
+`--backend DSS` the frontend leaves their checks out (`XcfaProperty.instrumentPerBlock`), and DSS
+runs those passes, and the memory-model passes after them, on each block of the block graph. The
+checks then do not shape the decomposition, and the error locations they add lie inside the blocks,
+whose own violation conditions start there. The whole-program part of memory safety (the ghost variables, the
+redirection of `reach_error`) still runs in the frontend, so the ghosts are shared by every block.
+A portfolio's DSS step gets the portfolio's program, which has the checks already.
+
+Termination is a liveness check (`LIVENESS_CEGAR`) of each block from its start states, before its
+reachability check. It needs a block graph without cycles, every loop inside one block (e.g.
+`MERGE_ACYCLIC` or `NONE`): then the program terminates if every block does. A block that may not
+terminate, or that the liveness check cannot decide, gives an unknown verdict, as no condition is
+sent back for it.
+
 ## Known limitations
 
-* Error-location reachability only: other properties are supported when a pass rewrites them to it
-  (assertions, overflow, memory safety), the rest (e.g. termination) are rejected.
+* Error-location reachability and termination only: other properties are supported when a pass
+  rewrites them to it (assertions, overflow, memory safety), the rest are rejected. Termination is
+  never UNSAFE.
+* Memory safety, overflow and termination need `--dss-direction FORWARD`; per-block checks refuse
+  port-block decompositions, and termination refuses `--dss-cut-on-timeout`.
 * Single procedure only; labels without a weakest-precondition rule (calls, memory operations,
   fences) make the block analysis fail.
 * A solver query DSS itself cannot decide gives an unknown verdict.

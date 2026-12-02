@@ -391,6 +391,8 @@ private fun buildFrontend(
         config.inputConfig.property.inputProperty == ErrorDetection.MEMCLEANUP
     parseContext.isCheckDataRace =
       config.inputConfig.property.inputProperty == ErrorDetection.DATA_RACE
+    // DSS adds the memory-safety and overflow checks to each block, after the decomposition
+    config.inputConfig.property.instrumentPerBlock = config.backendConfig.backend == Backend.DSS
   }
 
   val xcfa =
