@@ -21,9 +21,15 @@ import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.LinearBlockDecomposition
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
 import hu.bme.mit.theta.xcfa.model.XcfaLocation
 
+/** Prefixed to the ids of a backward network's blocks, apart from the forward network's. */
+const val BACKWARD_BLOCK_PREFIX = "R."
+
 /**
  * The blocks of [forward] reversed, so the two directions share their block boundaries, where their
  * conditions can meet. A reversed block containing an error location is cut linearly.
+ *
+ * A reversed block keeps the id of the forward block it reverses, and a linear piece of one extends
+ * it by a `.` suffix ([cutLinearly]); [forwardBlockIdOf] reads that back.
  */
 fun reverseBlockGraph(forward: BlockGraph, reversal: ProgramReversal): BlockGraph {
   val boundaries =
@@ -123,4 +129,17 @@ private fun cutLinearly(
         Block("$id.${start.name}.$i", start, location, locations, chain)
       }
   }
+}
+
+/**
+ * The id of the block of [forward] that the backward block [backwardId] (with or without
+ * [BACKWARD_BLOCK_PREFIX]) reverses, or null if none does (the reversed program's own blocks, or a
+ * graph that [reverseBlockGraph] had to decompose anew).
+ */
+fun forwardBlockIdOf(backwardId: String, forward: BlockGraph): String? {
+  val reversed = backwardId.removePrefix(BACKWARD_BLOCK_PREFIX)
+  return forward.blocks
+    .map { it.id }
+    .filter { reversed == it || reversed.startsWith("$it.") }
+    .maxByOrNull { it.length }
 }

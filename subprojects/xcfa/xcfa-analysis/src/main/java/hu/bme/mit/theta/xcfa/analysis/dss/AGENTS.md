@@ -85,7 +85,7 @@ their queues and non-block actors with `DssNetworkWiring` and only differ in sch
   states, or skipping a state covered by an older one, makes SAFE unsound.
 - Message and witness contents must survive `DssExprCodec` (`PROCESS` executor): only program
   variables and `DssAuxVars`; locations travel by index. New fields need matching changes in
-  `DssProcessExecutor.kt`. Each block has the codec of its own program; the reversed program has
+  `DssWireFormat.kt`. Each block has the codec of its own program; the reversed program has
   its own variables (temporaries) and locations.
 - With `--dss-block-encoding`, a bounded checker drops what cannot reach the error or a kept exit
   and merges loop-free stretches, so every run gives the exit an edge into the error (`exitEdge`,
@@ -132,7 +132,7 @@ their queues and non-block actors with `DssNetworkWiring` and only differ in sch
 - New message type: a `DssMessage` subclass and its `DssMessageType`; the exhaustive `when`s in
   `DssBlockActor` (routing), `DssObserverActor` and the queue priority then fail to compile until
   it is handled. A block-bound one needs a `DssBlockBehavior` handler; for `PROCESS` it needs an
-  encoding in `DssProcessExecutor.kt`.
+  encoding in `DssWireFormat.kt`.
 - New generalization method: a `DssGeneralizerKind` entry and its cases in `Generalizers`
   (`generalize`, `failed`); it can only use what `GeneralizationContext` offers. Add a
   `DssVerdictTest` matrix for it, and run it alone first: a case it fails to help can diverge.

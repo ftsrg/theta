@@ -16,7 +16,9 @@
 package hu.bme.mit.theta.xcfa.cli.checkers
 
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssRun
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.BACKWARD_BLOCK_PREFIX
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.ProgramReversal
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.forwardBlockIdOf
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.reverseBlockGraph
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.Block
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.BlockGraph
@@ -26,9 +28,6 @@ import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cut
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cutBlock
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.getStatistics
 import hu.bme.mit.theta.xcfa.model.XcfaProcedure
-
-/** Block ids of the backward network, apart from the forward network's. */
-private const val BACKWARD_BLOCK_PREFIX = "R."
 
 /**
  * The block graphs of a DSS run: of the [procedure] ([forward]), of its [reversal] ([backward]), or
@@ -98,16 +97,12 @@ internal class DssBlockGraphs(
 
   /**
    * The block that a cut of block [id] cuts, or null if none: a backward block of `BIDIRECTIONAL`
-   * keeps the id of the forward block it reverses, with a suffix if that was split.
+   * cuts the forward block it reverses ([forwardBlockIdOf]).
    */
   fun cutTargetOf(id: String): String? {
     val forward = forward
     if (forward == null || forward.blocks.any { it.id == id }) return id
-    val reversed = id.removePrefix(BACKWARD_BLOCK_PREFIX)
-    return forward.blocks
-      .map { it.id }
-      .filter { reversed == it || reversed.startsWith("$it.") }
-      .maxByOrNull { it.length }
+    return forwardBlockIdOf(id, forward)
   }
 
   /**

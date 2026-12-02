@@ -89,10 +89,12 @@ precision, as in CPAchecker), and their tuning flags.
 * `dss.decomposition` — `Block`, `BlockGraph`, the decompositions and the block cut.
 * `dss.analysis` — block extraction (`extractBlockXcfa`), violation conditions
   (`computeViolationCondition`, `DssAuxVars`), postconditions, solver-backed operators,
-  precisions, the checker roster, the program reversal.
+  precisions, the checker roster, the program reversal (and the backward block ids,
+  `forwardBlockIdOf`), violation generalization (`LinearCubes.kt` normal form).
 * `dss.actor` — the actor network: `DssBlockActor` + `PredicateBlockBehavior` (CPAchecker's
   `DssBlockAnalysis`, with its parts: condition stores, path tracker, conjecture participant,
-  witness recorder), observer, quiescence monitor, executors, witnesses.
+  witness recorder), observer, quiescence monitor, executors (`DssWireFormat.kt` for `PROCESS`),
+  witnesses.
 * `xcfa-cli` — `--backend DSS`: `ConfigToDssChecker.kt` (the run), `DssConfigs.kt` (option
   validation, block options, decompositions), `DssBlockGraphs.kt` (graphs and cuts),
   `DssBlockCheckers.kt` (the checker roster), `DssConfig`.
