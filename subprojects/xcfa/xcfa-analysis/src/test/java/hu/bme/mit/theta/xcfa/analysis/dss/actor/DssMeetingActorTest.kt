@@ -107,7 +107,12 @@ class DssMeetingActorTest {
     state: Expr<BoolType>,
     version: Int,
     vararg inputs: Pair<String, Int>,
-  ) = DssPostConditionMessage(id, listOf(state), version = version, inputs = inputs.toMap())
+  ) =
+    DssPostConditionMessage(
+      id,
+      listOf(state),
+      provenance = SummaryProvenance(version, inputs.toMap()),
+    )
 
   /** A converged backward network up to `l2`, where `x == 7` reaches the error. */
   private val backwardToL2 =

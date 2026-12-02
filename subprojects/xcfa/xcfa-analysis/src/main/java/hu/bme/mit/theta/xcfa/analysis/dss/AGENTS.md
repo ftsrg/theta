@@ -93,9 +93,9 @@ their queues and non-block actors with `DssNetworkWiring` and only differ in sch
 - A bounded checker's proof is over program variables only when interpolated
   (`--dss-interpolate-bounded-proofs`); otherwise it has fresh, implicitly existential variables,
   unique to each proof, so solver checks over several such states stay sound but are incomplete.
-- A postcondition's `inputs` must name exactly the stored versions its analysis started from, it
-  must cover every exit state of those (a start state whose run yields no summary fails the
-  analysis), and an analysis without exit states must still report `false` (`observerOnly`):
+- A postcondition's `provenance.inputs` must name exactly the stored versions its analysis started
+  from, it must cover every exit state of those (a start state whose run yields no summary fails
+  the analysis), and an analysis without exit states must still report `false` (`observerOnly`):
   `DssMeetingActor`'s SAFE relies on all three (`trackSummaries`).
 - `DssMeetingActor` intersects summaries of different runs, so they may only contain program
   variables, temporaries and `DssAuxVars`; this is why `BIDIRECTIONAL` takes CEGAR checkers only,

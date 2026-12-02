@@ -66,7 +66,7 @@ internal class PreconditionStore(private val operators: DssPredicateOperators) {
 
   /** Records [message]'s version and whether it is restricted, not its states. */
   fun recordInputs(message: DssPostConditionMessage) {
-    inputVersions[message.senderId] = message.version
+    message.provenance?.let { inputVersions[message.senderId] = it.version }
     if (message.restricted) restrictedInputs += message.senderId
     else restrictedInputs -= message.senderId
   }

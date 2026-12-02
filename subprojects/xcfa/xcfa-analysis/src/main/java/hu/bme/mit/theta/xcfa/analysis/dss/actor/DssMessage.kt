@@ -63,15 +63,22 @@ sealed class DssMessage {
 }
 
 /**
- * [version] and [inputs] let `DssMeetingActor` tell a converged region apart. A [restricted]
- * postcondition was computed under an imported invariant, so it is no invariant of the program.
+ * Which postcondition this is: the sender's [version] of it, and the [inputs] it was computed from
+ * (the version of each predecessor's postcondition), so `DssMeetingActor` can tell a converged
+ * region apart.
+ */
+data class SummaryProvenance(val version: Int, val inputs: Map<String, Int>)
+
+/**
+ * [provenance] is set only by blocks that track their summaries (`DssBlockOptions.trackSummaries`).
+ * A [restricted] postcondition was computed under an imported invariant, so it is no invariant of
+ * the program. An [observerOnly] one is empty, and its successors keep the sender's older states.
  */
 data class DssPostConditionMessage(
   override val senderId: String,
   val postconditions: List<Expr<BoolType>> = emptyList(),
   val precision: Set<Expr<BoolType>> = emptySet(),
-  val version: Int = 0,
-  val inputs: Map<String, Int> = emptyMap(),
+  val provenance: SummaryProvenance? = null,
   val restricted: Boolean = false,
   val observerOnly: Boolean = false,
 ) : DssMessage() {

@@ -36,11 +36,15 @@ internal fun writeMessage(out: DataOutputStream, codec: DssExprCodec, message: D
       writeString(out, message.senderId)
       writeExprs(out, codec, message.postconditions)
       writeExprs(out, codec, message.precision)
-      out.writeInt(message.version)
-      out.writeInt(message.inputs.size)
-      for ((sender, version) in message.inputs) {
-        writeString(out, sender)
-        out.writeInt(version)
+      val provenance = message.provenance
+      out.writeBoolean(provenance != null)
+      if (provenance != null) {
+        out.writeInt(provenance.version)
+        out.writeInt(provenance.inputs.size)
+        for ((sender, version) in provenance.inputs) {
+          writeString(out, sender)
+          out.writeInt(version)
+        }
       }
       out.writeBoolean(message.restricted)
       out.writeBoolean(message.observerOnly)
@@ -70,8 +74,13 @@ internal fun readMessage(input: DataInputStream, codec: DssExprCodec): DssMessag
         readString(input),
         readExprs(input, codec),
         readExprs(input, codec).toSet(),
-        version = input.readInt(),
-        inputs = List(input.readInt()) { readString(input) to input.readInt() }.toMap(),
+        provenance =
+          if (!input.readBoolean()) null
+          else
+            SummaryProvenance(
+              input.readInt(),
+              List(input.readInt()) { readString(input) to input.readInt() }.toMap(),
+            ),
         restricted = input.readBoolean(),
         observerOnly = input.readBoolean(),
       )

@@ -650,8 +650,8 @@ class PredicateBlockBehavior(
         block.id,
         unique.map { it.state }.ifEmpty { listOf(False()) },
         unique.flatMapTo(linkedSetOf()) { it.precision },
-        version = if (track) ++postconditionVersion else 0,
-        inputs = if (track) preconditions.versions else emptyMap(),
+        provenance =
+          if (track) SummaryProvenance(++postconditionVersion, preconditions.versions) else null,
         restricted = restricted,
         // Successors keep the sender's older states instead, which still cover the exit
         observerOnly = unique.isEmpty(),

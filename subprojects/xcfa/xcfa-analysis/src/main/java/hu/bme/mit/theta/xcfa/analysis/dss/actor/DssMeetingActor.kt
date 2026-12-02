@@ -196,8 +196,10 @@ class DssMeetingActor(
   private fun onPostCondition(message: DssPostConditionMessage): List<DssMessage> {
     val side = sideOf(message.senderId) ?: return emptyList()
     if (message.senderId in side.spec.uncertified) return emptyList()
+    val provenance =
+      checkNotNull(message.provenance) { "DssMeetingActor needs the blocks' summaries tracked" }
     side.latest[message.senderId] = message
-    side.history.getOrPut(message.senderId) { HashMap() }[message.version] = formulaOf(message)
+    side.history.getOrPut(message.senderId) { HashMap() }[provenance.version] = formulaOf(message)
     val forwardInvariants = certified(forwardSide)
     val backwardInvariants = certified(backwardSide)
     if (cutsEveryErrorPath(forwardInvariants, backwardInvariants)) {
@@ -228,11 +230,12 @@ class DssMeetingActor(
   private fun coversInputs(side: Side, id: String): Boolean {
     val message = side.latest.getValue(id)
     return side.blocks.getValue(id).predecessorIds.all { predecessor ->
-      val used = message.inputs[predecessor] ?: return@all false
+      val used = message.provenance!!.inputs[predecessor] ?: return@all false
       val newest = side.latest[predecessor] ?: return@all false
-      if (used == newest.version || formulaOf(newest) == False()) return@all true
+      val newestVersion = newest.provenance!!.version
+      if (used == newestVersion || formulaOf(newest) == False()) return@all true
       val usedStates = side.history[predecessor]?.get(used) ?: return@all false
-      side.covers.getOrPut(Triple(predecessor, used, newest.version)) {
+      side.covers.getOrPut(Triple(predecessor, used, newestVersion)) {
         operators.isLeq(formulaOf(newest), usedStates)
       }
     }
