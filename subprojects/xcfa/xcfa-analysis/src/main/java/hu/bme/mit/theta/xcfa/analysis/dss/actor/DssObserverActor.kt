@@ -47,9 +47,9 @@ class DssObserverActor(
   }
 
   override fun processMessage(message: DssMessage): Collection<DssMessage> {
-    when (message.type) {
-      DssMessageType.RESULT -> {
-        val received = (message as DssResultMessage).result
+    when (message) {
+      is DssResultMessage -> {
+        val received = message.result
         if (result == null) {
           result = received
           resultSender = message.senderId
@@ -61,8 +61,8 @@ class DssObserverActor(
           shutdown = true
         }
       }
-      DssMessageType.EXCEPTION -> {
-        if (failure == null) failure = (message as DssExceptionMessage).error
+      is DssExceptionMessage -> {
+        if (failure == null) failure = message.error
         val network = networks.indexOfFirst { message.senderId in it }
         if (networks.size <= 1 || network < 0) shutdown = true
         else {
@@ -70,13 +70,13 @@ class DssObserverActor(
           if (failedNetworks.size == networks.size) shutdown = true
         }
       }
-      DssMessageType.STATISTIC -> statsReceivedFrom.add(message.senderId)
-      DssMessageType.POST_CONDITION,
-      DssMessageType.VIOLATION_CONDITION,
-      DssMessageType.RESTRICTION,
-      DssMessageType.CONJECTURE,
-      DssMessageType.MAY_VIOLATION,
-      DssMessageType.CONJECTURE_FAILED -> {}
+      is DssStatisticsMessage -> statsReceivedFrom.add(message.senderId)
+      is DssPostConditionMessage,
+      is DssViolationConditionMessage,
+      is DssRestrictionMessage,
+      is DssConjectureMessage,
+      is DssMayViolationMessage,
+      is DssConjectureFailedMessage -> {}
     }
     if (result != null && allStatisticsReceived()) {
       shutdown = true

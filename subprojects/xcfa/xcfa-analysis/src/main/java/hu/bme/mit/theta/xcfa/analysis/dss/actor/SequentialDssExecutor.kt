@@ -18,11 +18,7 @@ package hu.bme.mit.theta.xcfa.analysis.dss.actor
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssBlockCutRequest
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.Block
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.BlockGraph
-import java.util.concurrent.BlockingQueue
-import java.util.concurrent.LinkedBlockingQueue
 
-private const val SEQUENTIAL_OBSERVER_ID = "__observer__"
-private const val SEQUENTIAL_VISUALIZER_ID = "__visualizer__"
 private const val SEQUENTIAL_EXECUTOR_ID = "sequential-executor"
 
 /** CPAchecker's `SequentialDssExecutor`: round-robin, SAFE once every queue is empty. */
@@ -40,7 +36,7 @@ private fun executorId(networks: List<DssNetwork>, index: Int) =
 /**
  * [runDssActorsSequentially] for several [networks]: a network is SAFE once its own queues are
  * empty after a round. With a [cutter] (one network only), a block that asks to be cut is replaced
- * by its pieces while the others keep their state.
+ * by its pieces while the others keep their state ([InPlaceCut]).
  */
 fun runDssNetworksSequentially(
   networks: List<DssNetwork>,
@@ -48,135 +44,32 @@ fun runDssNetworksSequentially(
   visualizationLog: MutableList<DssLogEntry>? = null,
   cutter: DssBlockCutter? = null,
 ): DssRun {
-  checkUniqueBlockIds(networks)
-  val separate = networks.size > 1
-  val cutting = cutter != null && !separate && coordinator == null && visualizationLog == null
-  val active = mutableSetOf<String>()
-  val blockIds = networks.flatMap { it.blockIds }
-  val extraIds =
-    listOfNotNull(
-      SEQUENTIAL_VISUALIZER_ID.takeIf { visualizationLog != null },
-      COORDINATOR_ID.takeIf { coordinator != null },
-    )
-  val inboxes =
-    (blockIds.sorted() + SEQUENTIAL_OBSERVER_ID + extraIds).associateWithTo(
-      linkedMapOf<String, BlockingQueue<DssMessage>>()
-    ) {
-      // Arrival order, so the final messages can't end the visualizer's run early
-      if (it == SEQUENTIAL_VISUALIZER_ID) LinkedBlockingQueue<DssMessage>()
-      else createDssMessageQueue()
-    }
-  val blockIdSet = blockIds.toSet()
-  val connectionsForBroadcaster =
-    inboxes.mapValues { (id, queue) ->
-      (if (id in blockIdSet) DssActorRole.BLOCK else DssActorRole.OBSERVER) to queue
-    }
-  val broadcaster = DssMessageBroadcaster(connectionsForBroadcaster)
-
-  val observer =
-    DssObserverActor(
-      SEQUENTIAL_OBSERVER_ID,
-      DssConnection(inboxes.getValue(SEQUENTIAL_OBSERVER_ID), broadcaster, active),
-      blockIds.size,
-      if (separate) networks.map { it.blockIds } else emptyList(),
-    )
+  val wiring = DssNetworkWiring(networks, coordinator, visualizationLog, mutableSetOf())
+  val separate = wiring.separate
+  val inboxes = wiring.inboxes
+  val broadcaster = wiring.broadcaster
+  val observer = wiring.observer
   val blockActors = linkedMapOf<String, DssBlockActor>()
-  var cutHandler: (String, DssBlockCutRequest) -> Boolean = { _, _ -> false }
-  fun connectionOf(id: String, scope: Set<String>?) =
-    DssConnection(
-      inboxes.getValue(id),
-      broadcaster,
-      active,
-      scope,
-      if (cutting) DssCutHandler { blockId, request -> cutHandler(blockId, request) } else null,
-    )
+  val pendingStarts = ArrayDeque<String>()
+  val inPlace =
+    if (cutter == null || separate || coordinator != null || visualizationLog != null) null
+    else InPlaceCut(networks.single(), wiring, blockActors, cutter, pendingStarts)
   for (network in networks) {
     for (block in network.blockGraph.blocks) {
-      blockActors[block.id] =
-        DssBlockActor(
-          block,
-          connectionOf(block.id, network.blockIds.takeIf { separate }),
-          network.behaviorFor(block),
-        )
+      blockActors[block.id] = wiring.blockActor(network, block, cutHandler = inPlace)
     }
   }
-  val visualizer =
-    visualizationLog?.let {
-      DssVisualizationActor(
-        SEQUENTIAL_VISUALIZER_ID,
-        DssConnection(inboxes.getValue(SEQUENTIAL_VISUALIZER_ID), broadcaster, active),
-        blockIds.size,
-        it,
-      )
-    }
-  val coordinatorActor =
-    coordinator?.invoke(DssConnection(inboxes.getValue(COORDINATOR_ID), broadcaster, active))
-  require(!separate || coordinatorActor !is DssConjectureActor) {
-    "Conjectures need a single network: each network's quiescence leaves the coordinator out"
-  }
-  val workers = linkedMapOf<String, DssWorker>()
-  workers.putAll(blockActors)
-  workers[SEQUENTIAL_OBSERVER_ID] = observer
-  listOfNotNull(visualizer, coordinatorActor).forEach { workers[it.id] = it }
+  val coordinatorActor = wiring.createCoordinator()
+
   // The coordinator's own id may differ from its queue's
-  fun workerOf(queueId: String) =
-    if (queueId == COORDINATOR_ID) coordinatorActor!! else workers.getValue(queueId)
-
-  // The graph a cutter works on, as the cuts have changed it
-  var currentGraph = networks.first().blockGraph
-  val pendingStarts = ArrayDeque<String>()
-  if (cutting) {
-    val network = networks.single()
-    cutHandler = handler@{ blockId, _ ->
-      val old = currentGraph.blocks.singleOrNull { it.id == blockId } ?: return@handler false
-      val cutGraph = cutter!!.cut(currentGraph, blockId) ?: return@handler false
-      val oldIds = currentGraph.blocks.mapTo(hashSetOf()) { it.id }
-      val pieces = cutGraph.blocks.filter { it.id !in oldIds }
-      val neighbors = (old.predecessorIds + old.successorIds) - old.id
-
-      blockActors.remove(blockId)?.retire()
-      workers.remove(blockId)
-      inboxes.remove(blockId)
-      broadcaster.unregister(blockId)
-      // What the block sent and is still queued stood for its latest message, which its pieces
-      // replace
-      neighbors.forEach { id -> inboxes[id]?.removeIf { it.senderId == blockId } }
-      for (piece in pieces) {
-        val queue = createDssMessageQueue()
-        inboxes[piece.id] = queue
-        broadcaster.register(piece.id, queue)
-        val actor = DssBlockActor(piece, connectionOf(piece.id, null), network.behaviorFor(piece))
-        blockActors[piece.id] = actor
-        workers[piece.id] = actor
-        pendingStarts.add(piece.id)
+  fun workerOf(queueId: String): DssWorker =
+    blockActors[queueId]
+      ?: when (queueId) {
+        OBSERVER_ID -> observer
+        VISUALIZER_ID -> wiring.visualizer!!
+        COORDINATOR_ID -> coordinatorActor!!
+        else -> error("No DSS actor reads queue $queueId")
       }
-      for (neighbor in cutGraph.blocks) {
-        if (neighbor.id !in neighbors) continue
-        val before = currentGraph.blocks.single { it.id == neighbor.id }
-        val replacements =
-          (neighbor.predecessorIds + neighbor.successorIds) -
-            (before.predecessorIds + before.successorIds)
-        blockActors.getValue(neighbor.id).neighborReplaced(blockId, neighbor, replacements)
-      }
-      observer.blockReplaced(blockId, pieces.size)
-
-      // The pieces start as the block did, then hear what its neighbors last said to it
-      val entries = pieces.filter { it.initialLocation == old.initialLocation }
-      val exits = pieces.filter { it.finalLocation == old.finalLocation }
-      for (id in old.predecessorIds - blockId) {
-        broadcaster.lastPostCondition(id)?.let { message ->
-          entries.forEach { inboxes.getValue(it.id).add(message) }
-        }
-      }
-      for (id in old.successorIds - blockId) {
-        broadcaster.lastViolationConditions(id).forEach { message ->
-          exits.forEach { inboxes.getValue(it.id).add(message) }
-        }
-      }
-      currentGraph = cutGraph
-      true
-    }
-  }
 
   // A failed start ends its network (a cut restarts the run), so its other blocks need not start.
   // Every other network must start, or its unstarted blocks would look quiet, that is SAFE.
@@ -239,6 +132,82 @@ fun runDssNetworksSequentially(
 
   // Cutting needs one network, and the root block that reports a violation may be a new piece
   val network =
-    if (cutting) 0 else networkOf(networks, observer.resultSender) { executorId(networks, it) }
-  return DssRun(observer.verdict(), network, if (cutting) listOf(currentGraph) else emptyList())
+    if (inPlace != null) 0
+    else networkOf(networks, observer.resultSender) { executorId(networks, it) }
+  return DssRun(observer.verdict(), network, listOfNotNull(inPlace?.graph))
+}
+
+/**
+ * Replaces a block of a single sequential [network] that asked to be cut by its pieces, while the
+ * other blocks keep their state. A piece must hear the latest message of every outer neighbor, the
+ * neighbors re-key what they stored from the block to the adjacent pieces, and what the block sent
+ * that is still queued is dropped: a stale entry under the old id would outlive the block.
+ */
+private class InPlaceCut(
+  private val network: DssNetwork,
+  private val wiring: DssNetworkWiring,
+  private val blockActors: MutableMap<String, DssBlockActor>,
+  private val cutter: DssBlockCutter,
+  private val pendingStarts: ArrayDeque<String>,
+) : DssCutHandler {
+
+  /** The graph as the cuts so far have changed it. */
+  var graph: BlockGraph = network.blockGraph
+    private set
+
+  override fun cut(blockId: String, request: DssBlockCutRequest): Boolean {
+    val old = graph.blocks.singleOrNull { it.id == blockId } ?: return false
+    val cutGraph = cutter.cut(graph, blockId) ?: return false
+    val oldIds = graph.blocks.mapTo(hashSetOf()) { it.id }
+    val pieces = cutGraph.blocks.filter { it.id !in oldIds }
+    val neighbors = (old.predecessorIds + old.successorIds) - old.id
+
+    retire(blockId, neighbors)
+    pieces.forEach(::add)
+    for (neighbor in cutGraph.blocks) {
+      if (neighbor.id !in neighbors) continue
+      val before = graph.blocks.single { it.id == neighbor.id }
+      val replacements =
+        (neighbor.predecessorIds + neighbor.successorIds) -
+          (before.predecessorIds + before.successorIds)
+      blockActors.getValue(neighbor.id).neighborReplaced(blockId, neighbor, replacements)
+    }
+    wiring.observer.blockReplaced(blockId, pieces.size)
+    replayLastMessages(old, pieces)
+    graph = cutGraph
+    return true
+  }
+
+  private fun retire(blockId: String, neighbors: Set<String>) {
+    blockActors.remove(blockId)?.retire()
+    wiring.inboxes.remove(blockId)
+    wiring.broadcaster.unregister(blockId)
+    // What the block sent and is still queued stood for its latest message, which its pieces
+    // replace
+    neighbors.forEach { id -> wiring.inboxes[id]?.removeIf { it.senderId == blockId } }
+  }
+
+  private fun add(piece: Block) {
+    val queue = createDssMessageQueue()
+    wiring.inboxes[piece.id] = queue
+    wiring.broadcaster.register(piece.id, queue)
+    blockActors[piece.id] = wiring.blockActor(network, piece, cutHandler = this)
+    pendingStarts.add(piece.id)
+  }
+
+  /** The pieces start as the block did, then hear what its neighbors last said to it. */
+  private fun replayLastMessages(old: Block, pieces: List<Block>) {
+    val entries = pieces.filter { it.initialLocation == old.initialLocation }
+    val exits = pieces.filter { it.finalLocation == old.finalLocation }
+    for (id in old.predecessorIds - old.id) {
+      wiring.broadcaster.lastPostCondition(id)?.let { message ->
+        entries.forEach { wiring.inboxes.getValue(it.id).add(message) }
+      }
+    }
+    for (id in old.successorIds - old.id) {
+      wiring.broadcaster.lastViolationConditions(id).forEach { message ->
+        exits.forEach { wiring.inboxes.getValue(it.id).add(message) }
+      }
+    }
+  }
 }

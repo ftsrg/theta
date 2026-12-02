@@ -18,12 +18,8 @@ package hu.bme.mit.theta.xcfa.analysis.dss.actor
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.Block
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.BlockGraph
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
 
-private const val OBSERVER_ID = "__observer__"
-
-private const val VISUALIZER_ID = "__visualizer__"
 private const val VISUALIZER_JOIN_TIMEOUT_MILLIS = 10_000L
 private const val BLOCK_THREAD_JOIN_TIMEOUT_MILLIS = 10_000L
 
@@ -57,64 +53,15 @@ fun runDssNetworks(
   visualizationLog: MutableList<DssLogEntry>? = null,
   maxParallelBlocks: Int = 0,
 ): DssRun {
-  checkUniqueBlockIds(networks)
-  val separate = networks.size > 1
-  val active = ConcurrentHashMap.newKeySet<String>()
-  val blockIds = networks.flatMap { it.blockIds }
-  val extraIds =
-    listOfNotNull(
-      VISUALIZER_ID.takeIf { visualizationLog != null },
-      COORDINATOR_ID.takeIf { coordinator != null },
-    )
-  val inboxes =
-    (blockIds + OBSERVER_ID + extraIds).associateWith {
-      // Arrival order, so the final messages can't end the visualizer's run early
-      if (it == VISUALIZER_ID) LinkedBlockingQueue<DssMessage>() else createDssMessageQueue()
-    }
-  val blockIdSet = blockIds.toSet()
-  val connectionsForBroadcaster =
-    inboxes.mapValues { (id, queue) ->
-      (if (id in blockIdSet) DssActorRole.BLOCK else DssActorRole.OBSERVER) to queue
-    }
-  val broadcaster = DssMessageBroadcaster(connectionsForBroadcaster)
-
-  val observer =
-    DssObserverActor(
-      OBSERVER_ID,
-      DssConnection(inboxes.getValue(OBSERVER_ID), broadcaster, active),
-      blockIds.size,
-      if (separate) networks.map { it.blockIds } else emptyList(),
-    )
+  val wiring =
+    DssNetworkWiring(networks, coordinator, visualizationLog, ConcurrentHashMap.newKeySet())
   // Fair, so a block with queued messages can't be starved by busier ones
   val permits = if (maxParallelBlocks > 0) Semaphore(maxParallelBlocks, true) else null
   val blockActors =
     networks.map { network ->
-      network.blockGraph.blocks.map { block ->
-        DssBlockActor(
-          block,
-          DssConnection(
-            inboxes.getValue(block.id),
-            broadcaster,
-            active,
-            network.blockIds.takeIf { separate },
-          ),
-          network.behaviorFor(block).let {
-            if (permits == null) it else CappedBlockBehavior(it, permits)
-          },
-        )
-      }
+      network.blockGraph.blocks.map { block -> wiring.blockActor(network, block, permits) }
     }
-  val visualizer =
-    visualizationLog?.let {
-      DssVisualizationActor(
-        VISUALIZER_ID,
-        DssConnection(inboxes.getValue(VISUALIZER_ID), broadcaster, active),
-        blockIds.size,
-        it,
-      )
-    }
-  val coordinatorActor =
-    coordinator?.invoke(DssConnection(inboxes.getValue(COORDINATOR_ID), broadcaster, active))
+  val coordinatorActor = wiring.createCoordinator()
 
   fun daemon(runnable: Runnable, name: String) =
     Thread(runnable, name).apply {
@@ -122,22 +69,19 @@ fun runDssNetworks(
       start()
     }
   val blockThreads = blockActors.map { actors -> actors.map { daemon(it, it.id) } }
-  val visualizerThread = visualizer?.let { daemon(it, it.id) }
+  val visualizerThread = wiring.visualizer?.let { daemon(it, it.id) }
   val coordinatorThread = coordinatorActor?.let { daemon(it, it.id) }
   // A single network's coordinator takes part in its quiescence (DssConjectureActor)
-  require(!separate || coordinatorActor !is DssConjectureActor) {
-    "Conjectures need a single network: each network's quiescence leaves the coordinator out"
-  }
-  val quiescenceCoordinator = listOfNotNull(coordinatorThread.takeIf { !separate })
+  val quiescenceCoordinator = listOfNotNull(coordinatorThread.takeIf { !wiring.separate })
   val monitors =
     networks.indices.map { index ->
       DssThreadMonitor(
           blockThreads[index] + quiescenceCoordinator,
-          broadcaster,
-          active,
+          wiring.broadcaster,
+          wiring.active,
           monitorId(networks, index),
           pollIntervalMillis,
-          networks[index].blockIds.takeIf { separate },
+          networks[index].blockIds.takeIf { wiring.separate },
         )
         .apply {
           isDaemon = true
@@ -146,6 +90,7 @@ fun runDssNetworks(
     }
 
   try {
+    val observer = wiring.observer
     val result = observer.observe()
     visualizerThread?.join(VISUALIZER_JOIN_TIMEOUT_MILLIS)
     return DssRun(result, networkOf(networks, observer.resultSender) { monitorId(networks, it) })
@@ -159,45 +104,5 @@ fun runDssNetworks(
     blockThreads.flatten().forEach { it.join(BLOCK_THREAD_JOIN_TIMEOUT_MILLIS) }
     coordinatorThread?.join(BLOCK_THREAD_JOIN_TIMEOUT_MILLIS)
     monitors.forEach { it.join(BLOCK_THREAD_JOIN_TIMEOUT_MILLIS) }
-  }
-}
-
-/**
- * Waiting for a permit happens inside the caller's `active` marker, so it never looks quiescent.
- */
-private class CappedBlockBehavior(
-  private val behavior: DssBlockBehavior,
-  private val permits: Semaphore,
-) : DssBlockBehavior by behavior {
-
-  private fun <T> withPermit(analysis: () -> T): T {
-    permits.acquire()
-    try {
-      return analysis()
-    } finally {
-      permits.release()
-    }
-  }
-
-  override fun initialMessages() = withPermit { behavior.initialMessages() }
-
-  override fun onPostCondition(message: DssPostConditionMessage) = withPermit {
-    behavior.onPostCondition(message)
-  }
-
-  override fun onViolationCondition(message: DssViolationConditionMessage) = withPermit {
-    behavior.onViolationCondition(message)
-  }
-
-  override fun onRestriction(message: DssRestrictionMessage) = withPermit {
-    behavior.onRestriction(message)
-  }
-
-  override fun onConjecture(message: DssConjectureMessage) = withPermit {
-    behavior.onConjecture(message)
-  }
-
-  override fun onMayViolation(message: DssMayViolationMessage) = withPermit {
-    behavior.onMayViolation(message)
   }
 }
