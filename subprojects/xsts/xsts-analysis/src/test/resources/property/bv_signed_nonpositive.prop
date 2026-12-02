@@ -1,0 +1,3 @@
+prop {
+    bvsle(b, 8'd0)
+}

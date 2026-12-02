@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -123,7 +123,7 @@ public class XstsStatement {
                 }
                 final XstsExpression expression =
                         new XstsExpression(currentScope, typeTable, ctx.value);
-                final Expr<?> expr = expression.instantiate(env);
+                final Expr<?> expr = expression.instantiate(env, var.getType());
                 if (var.getType() instanceof EnumType) env.pop();
                 if (expr.getType().equals(var.getType())) {
                     @SuppressWarnings("unchecked")
@@ -158,11 +158,12 @@ public class XstsStatement {
                 final VarDecl<?> var = (VarDecl<?>) env.eval(lhsSymbol);
                 checkArgument(var.getType() instanceof ArrayType);
 
+                final ArrayType<?, ?> arrayType = (ArrayType<?, ?>) var.getType();
                 final XstsExpression index = new XstsExpression(currentScope, typeTable, ctx.index);
-                final Expr<?> indexExpr = index.instantiate(env);
+                final Expr<?> indexExpr = index.instantiate(env, arrayType.getIndexType());
 
                 final XstsExpression value = new XstsExpression(currentScope, typeTable, ctx.value);
-                final Expr<?> valueExpr = value.instantiate(env);
+                final Expr<?> valueExpr = value.instantiate(env, arrayType.getElemType());
 
                 final Expr<?> arrayWriteExpr =
                         createArrayWriteExpr(var.getRef(), indexExpr, valueExpr);
@@ -234,7 +235,8 @@ public class XstsStatement {
                 result = SkipStmt.getInstance();
             } else {
                 var expr =
-                        new XstsExpression(currentScope, typeTable, ctx.initValue).instantiate(env);
+                        new XstsExpression(currentScope, typeTable, ctx.initValue)
+                                .instantiate(env, type);
                 if (expr.getType().equals(decl.getType())) {
                     @SuppressWarnings("unchecked")
                     final VarDecl<Type> tVar = (VarDecl<Type>) decl;

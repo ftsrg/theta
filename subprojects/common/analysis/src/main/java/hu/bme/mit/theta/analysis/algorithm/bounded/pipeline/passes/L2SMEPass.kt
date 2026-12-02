@@ -32,7 +32,6 @@ import hu.bme.mit.theta.core.model.ImmutableValuation
 import hu.bme.mit.theta.core.model.Valuation
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.Type
-import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
 import hu.bme.mit.theta.core.type.arraytype.ArrayType
 import hu.bme.mit.theta.core.type.booltype.BoolExprs
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.False
@@ -42,10 +41,10 @@ import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Not
 import hu.bme.mit.theta.core.type.bvtype.BvType
-import hu.bme.mit.theta.core.type.fptype.FpExprs
 import hu.bme.mit.theta.core.type.fptype.FpType
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory
+import hu.bme.mit.theta.core.utils.reprEq
 
 /**
  * Liveness-to-safety transformation for MonolithicExpr. With a [MonolithicExpr.livenessWitness],
@@ -59,10 +58,6 @@ class L2SMEPass<Pr : InvariantProof> : DirectionalMonolithicExprPass<Pr> {
   private lateinit var savedVar: VarDecl<BoolType>
   private lateinit var saveMap: Map<VarDecl<*>, VarDecl<*>>
   private var undefinedBehavior: Expr<BoolType> = False()
-
-  private fun reprEq(e1: Expr<*>, e2: Expr<*>) =
-    if (e1.getType() is FpType) FpExprs.FpAssign(e1 as Expr<FpType>, e2 as Expr<FpType>)
-    else Eq(e1, e2)
 
   override fun forward(monolithicExpr: MonolithicExpr): MonolithicExprPassResult<Pr> {
     savedVar = Decls.Var("__saved_", BoolType.getInstance())

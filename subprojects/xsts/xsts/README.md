@@ -45,7 +45,11 @@ Example:
 The XSTS formalism contains the following built-in types:
 
 * `integer`: Mathematical, unbounded SMT integers.
+* `rational`: Mathematical SMT rationals (reals).
 * `boolean`: Booleans.
+* `bv[N]`: Bitvectors of `N` bits, e.g. `bv[32]`.
+* `fp[E,S]`: IEEE 754 floating-point numbers with `E` exponent bits and `S` significand bits
+  (counting the hidden bit), e.g. `fp[8,24]` (single) or `fp[11,53]` (double).
 * `[K] -> V`: SMT arrays (associative maps) from a given key type `K` to a value type `V`.
 
 Previously declared custom types can also be used in variable declarations.
@@ -82,21 +86,131 @@ local var y : integer = x + 2;
 ```
 
 All variable names matching the pattern `temp([0-9])+` are reserved for use by the model checker.
+The type names (`bv`, `fp`, `rational`, ...), `nan`, `inf` and the names of the bitvector and
+floating-point functions listed below are keywords and cannot be used as names.
 
 ### Expressions
 
 Expressions of the XSTS can include the following:
 
 * Identifiers (variables).
-* Literals, e.g., `true`, `false` (boolean), `0`, `123` (integer).
+* Literals, e.g., `true`, `false` (boolean), `0`, `123` (integer). For rational, bitvector and
+  floating-point literals, see
+  [Rational, bitvector and floating-point numbers](#rational-bitvector-and-floating-point-numbers).
     * Array literals can be given by listing the key-value pairs and the (mandatory) default
       element, e.g., `[0 <- 182, 1 <- 41, default <- 75]`. If there are no elements, the key type
       has to be given before the default element, e.g., `[<integer>default <- 75]`.
 * Comparison, e.g., `==`, `!=`, `<`, `>`, `<=`, `>=`.
 * Boolean operators, e.g., `&&`, `||`, `!`, `->`.
-* Arithmetic, e.g., `+`, `-`, `/`, `*`, `%`.
+* Arithmetic, e.g., `+`, `-`, `/`, `*`, `%`. How they behave on rationals, bitvectors and
+  floating-point numbers is described in the next section.
 * Array read (`a[i]`) and write (`a[i <- v]`). The syntactic sugar `array[index]:=value` is also
   available for easier array writes.
+
+### Rational, bitvector and floating-point numbers
+
+Besides `integer`, three numeric types are available. Pick the one that matches what the model
+describes:
+
+| Type | Values | Use it for |
+|---|---|---|
+| `rational` | Exact fractions of unbounded size, e.g. 1/3. | Ideal quantities where rounding should not matter (physical values, ratios, budgets). The cheapest to verify after `integer`. |
+| `bv[N]` | Vectors of `N` bits, e.g. `bv[8]`, `bv[32]`. A bitvector has no sign of its own: each operation says whether it reads the bits as signed (two's complement) or unsigned. | Machine integers: wrap-around on overflow, bitwise operations, registers. |
+| `fp[E,S]` | IEEE 754 floating-point numbers with `E` exponent bits and `S` significand bits, counting the hidden bit: `fp[5,11]` is half, `fp[8,24]` single (`float`), `fp[11,53]` double precision. Includes `-0.0`, the infinities and NaN. | Code or hardware that really computes in floats, when rounding, overflow or NaN can affect the property. The most expensive to verify. |
+
+There are no implicit conversions between these types, except that integers can take part in
+rational arithmetic and comparisons (`r + i`, `i <= r`). Mixing a rational with a bitvector or a
+floating-point value, or two bitvectors or floats of different sizes, is a type error.
+
+#### Literals
+
+| Literal | Type | Examples | Meaning |
+|---|---|---|---|
+| Integer | `integer`; `rational` or `fp[E,S]` by context | `0`, `42` | An integer by default. Where a rational or floating-point value is expected, the same number of that type. |
+| Decimal | `rational`; `fp[E,S]` by context | `1.5`, `0.1`, `2.0e-3`, `1.5E10` | An exact rational by default. Where a floating-point value is expected, the nearest value of that type (ties to even): `0.1` in `fp[8,24]` is `0.100000001490116...`. Values too large for the type become infinite, values too small become zero, as in C. |
+| `nan`, `inf` | `fp[E,S]` by context | `nan`, `inf`, `-inf` | Not-a-number and positive infinity. Only allowed where the floating-point type is known from the context. Negative zero is written `-0.0`. |
+| Bitvector | `bv[N]` | `8'b00001111`, `8'd15`, `8'd-1`, `16'xBEEF` | The size `N`, then `b` (binary), `d` (decimal) or `x` (hexadecimal) and the digits, without spaces. The value must fit in `N` bits; negative decimals are stored in two's complement (`8'd-1` equals `8'd255`). |
+
+The *context* of a literal is the variable it is assigned to or initializes (`x := 0.1`,
+`var x : fp[8,24] = 0.1`), the other operand of its operator (`x + 0.1`, `x == nan`,
+`if c then x else 0.1`), the other parameters of a function (`fpmax(x, 0.0)`), or the element type
+of an array (`a[0] := 0.1`). A literal whose type cannot be inferred this way gets its default
+type.
+
+#### Operators
+
+| Operator | `rational` | `bv[N]` | `fp[E,S]` |
+|---|---|---|---|
+| `+`, `-`, `*` | Exact | Modulo 2<sup>N</sup> (wrap-around) | Rounded to nearest, ties to even |
+| `/` | Exact | Not allowed: use `bvudiv` or `bvsdiv` | Rounded to nearest, ties to even |
+| `%`, `rem` | Not allowed | Not allowed: use `bvsmod`, `bvurem` or `bvsrem` | Not allowed: use `fprem` |
+| Unary `-`, `+` | Negation | Two's complement negation | Flips the sign, exactly (`-0.0` is the negation of `0.0`) |
+| `==`, `!=` | Exact equality | Bitwise equality | IEEE equality: `nan` is unequal to everything, itself included, and `-0.0 == 0.0` |
+| `<`, `<=`, `>`, `>=` | Exact ordering | Not allowed: use the signed or unsigned comparisons below | IEEE ordering: false if either side is `nan` |
+| `if c then a else b` | Yes | Yes | Yes |
+
+#### Bitvector functions
+
+The operands must have the same size, except where noted. The names follow SMT-LIB.
+
+| Function | Result | Meaning |
+|---|---|---|
+| `bvand(a, b)`, `bvor(a, b)`, `bvxor(a, b)`, `bvnot(a)` | `bv[N]` | Bitwise and, or, exclusive or, complement |
+| `bvshl(a, n)` | `bv[N]` | Shift left by `n` bits, filling with zeros |
+| `bvlshr(a, n)`, `bvashr(a, n)` | `bv[N]` | Shift right by `n` bits: logical (filling with zeros) or arithmetic (filling with the sign bit) |
+| `bvrol(a, n)`, `bvror(a, n)` | `bv[N]` | Rotate left or right by `n` bits |
+| `bvudiv(a, b)`, `bvsdiv(a, b)` | `bv[N]` | Unsigned or signed division, rounding toward zero |
+| `bvurem(a, b)`, `bvsrem(a, b)` | `bv[N]` | Unsigned or signed remainder; the signed one takes the sign of `a`, like `%` in C |
+| `bvsmod(a, b)` | `bv[N]` | Signed modulo; takes the sign of `b` |
+| `bvult`, `bvule`, `bvugt`, `bvuge` `(a, b)` | `boolean` | Unsigned `<`, `<=`, `>`, `>=` |
+| `bvslt`, `bvsle`, `bvsgt`, `bvsge` `(a, b)` | `boolean` | Signed (two's complement) `<`, `<=`, `>`, `>=` |
+| `bvconcat(a, b)` | `bv[N+M]` | The bits of `a` followed by the bits of `b`; the sizes may differ |
+| `bvextract(a, from, until)` | `bv[until-from]` | Bits `from` to `until - 1`, where bit 0 is the least significant; `from` and `until` are integer literals |
+| `bvzext(a, bv[M])`, `bvsext(a, bv[M])` | `bv[M]` | Widen to `M` bits, filling with zeros or with the sign bit |
+
+#### Floating-point functions
+
+Functions that round take an optional rounding mode in brackets after their name, e.g.
+`fpadd[RTZ](x, y)`: `RNE` to nearest, ties to even (the default, also used by `+`, `-`, `*` and
+`/`), `RNA` to nearest, ties away from zero, `RTP` toward +∞, `RTN` toward −∞, and `RTZ` toward
+zero. The operands must have the same type, except for `fptofp`.
+
+| Function | Result | Rounds | Meaning |
+|---|---|---|---|
+| `fpadd(a, b)`, `fpsub(a, b)`, `fpmul(a, b)`, `fpdiv(a, b)` | `fp[E,S]` | Yes | `+`, `-`, `*`, `/` with a chosen rounding mode |
+| `fpsqrt(a)` | `fp[E,S]` | Yes | Square root (`nan` for a negative `a`) |
+| `fproundtoint(a)` | `fp[E,S]` | Yes | Rounds to an integral value, kept as a float (`2.5` becomes `2.0` with `RNE`) |
+| `fptofp(a, fp[E2,S2])` | `fp[E2,S2]` | Yes | Converts to another floating-point type, e.g. from single to double precision |
+| `fprem(a, b)` | `fp[E,S]` | No | IEEE remainder `a - b * n`, where `n` is `a / b` rounded to the nearest integer (unlike `fmod` in C) |
+| `fpabs(a)` | `fp[E,S]` | No | Absolute value |
+| `fpmin(a, b)`, `fpmax(a, b)` | `fp[E,S]` | No | Minimum or maximum; if one operand is `nan`, the result is the other one |
+| `fpisnan(a)` | `boolean` | No | Whether `a` is `nan`. Use this instead of `a == nan`, which is always false |
+
+#### Example
+
+```
+var level   : rational  = 50.0           // exact
+var x       : fp[8,24]  = 0.1            // the float nearest to 0.1
+var total   : fp[11,53] = 0.0
+var counter : bv[8]     = 8'd250
+
+trans {
+    assume counter != 8'd0;
+    level := level + 5 / 2;              // exactly 2.5 more in each step
+    x := x + 0.1;                        // rounded float addition
+    total := fpadd[RTZ](total, fptofp(fpabs(x), fp[11,53]));
+    counter := counter + 8'd3;           // 250, 253, then wraps around to 0 and stops
+}
+
+init {}
+
+env {}
+
+prop {
+    // 250 and 253 are -6 and -3 as signed 8-bit numbers
+    level >= 0 && !fpisnan(x) && bvsle(counter, 8'd0)
+}
+```
 
 ### Transitions
 

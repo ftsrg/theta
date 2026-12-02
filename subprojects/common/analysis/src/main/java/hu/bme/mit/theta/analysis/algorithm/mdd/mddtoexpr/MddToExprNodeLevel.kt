@@ -26,6 +26,7 @@ import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.*
+import hu.bme.mit.theta.core.utils.reprEq
 
 object MddToExprNodeLevel : MddToExpr {
 
@@ -130,7 +131,7 @@ object MddToExprNodeLevel : MddToExpr {
             val value = cursor.key()
             disjuncts +=
               if (values.isToken(value)) childRepresentative
-              else And(Eq(x.ref, values.toExpr(value, x)), childRepresentative)
+              else And(reprEq(x.ref, values.toExpr(value, x)), childRepresentative)
           }
 
           Eq(representative, Or(disjuncts))

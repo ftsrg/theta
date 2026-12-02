@@ -15,10 +15,11 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.mdd.node.expression;
 
-import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Neq;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Exists;
+import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Not;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.True;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And;
+import static hu.bme.mit.theta.core.utils.ReprEq.reprEq;
 
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;
@@ -55,6 +56,7 @@ import hu.bme.mit.theta.core.type.booltype.QuantifiedExpr;
 import hu.bme.mit.theta.core.type.booltype.TrueExpr;
 import hu.bme.mit.theta.core.type.bvtype.BvType;
 import hu.bme.mit.theta.core.type.enumtype.EnumType;
+import hu.bme.mit.theta.core.type.fptype.FpEqExpr;
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr;
 import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.core.utils.BvUtils;
@@ -316,7 +318,7 @@ public final class SymbolicValues implements MddValues {
                 if (!solver.check().isSat()) return true;
                 final var value = solver.getModel().eval(decl);
                 if (value.isEmpty()) return false;
-                solver.add(Neq(decl.getRef(), value.get()));
+                solver.add(Not(reprEq(decl.getRef(), value.get())));
             }
             return false;
         } finally {
@@ -555,7 +557,8 @@ public final class SymbolicValues implements MddValues {
 
     private static Definition definition(List<Expr<BoolType>> conjuncts, Set<Decl<?>> eliminated) {
         for (Expr<BoolType> conjunct : conjuncts) {
-            if (!(conjunct instanceof EqExpr<?> eq)) continue;
+            // fp.eq is not an identity (-0 = +0, NaN != NaN), so it defines nothing
+            if (!(conjunct instanceof EqExpr<?> eq) || eq instanceof FpEqExpr) continue;
             for (ConstDecl<?> c : ExprUtils.getConstants(eq)) {
                 if (!eliminated.contains(c)) continue;
                 Expr<?> solved = solve(eq.getLeftOp(), eq.getRightOp(), c);

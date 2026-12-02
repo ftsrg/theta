@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,7 +18,10 @@ package hu.bme.mit.theta.xsts.dsl;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static hu.bme.mit.theta.core.type.arraytype.ArrayExprs.Array;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Bool;
+import static hu.bme.mit.theta.core.type.bvtype.BvExprs.BvType;
+import static hu.bme.mit.theta.core.type.fptype.FpExprs.FpType;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
+import static hu.bme.mit.theta.core.type.rattype.RatExprs.Rat;
 
 import hu.bme.mit.theta.common.dsl.Env;
 import hu.bme.mit.theta.common.dsl.Symbol;
@@ -49,7 +52,7 @@ final class XstsType {
         }
     }
 
-    private static class TypeCreatorVisitor extends XstsDslBaseVisitor<Type> {
+    static class TypeCreatorVisitor extends XstsDslBaseVisitor<Type> {
 
         private final SymbolTable typeTable;
         private final Env env;
@@ -78,6 +81,31 @@ final class XstsType {
         @Override
         public Type visitIntType(final IntTypeContext ctx) {
             return Int();
+        }
+
+        @Override
+        public Type visitRatType(final RatTypeContext ctx) {
+            return Rat();
+        }
+
+        @Override
+        public Type visitBvType(final BvTypeContext ctx) {
+            final int size = Integer.parseInt(ctx.size.getText());
+            if (size <= 0) {
+                throw new ParseException(ctx, "Bitvector size must be positive");
+            }
+            return BvType(size);
+        }
+
+        @Override
+        public Type visitFpType(final FpTypeContext ctx) {
+            final int exponent = Integer.parseInt(ctx.exponent.getText());
+            final int significand = Integer.parseInt(ctx.significand.getText());
+            if (exponent < 2 || significand < 2) {
+                throw new ParseException(
+                        ctx, "Floating-point exponent and significand sizes must be at least 2");
+            }
+            return FpType(exponent, significand);
         }
 
         @Override

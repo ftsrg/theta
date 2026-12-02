@@ -15,9 +15,9 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.mdd.trace;
 
-import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Or;
+import static hu.bme.mit.theta.core.utils.ReprEq.reprEq;
 
 import hu.bme.mit.delta.java.mdd.MddHandle;
 import hu.bme.mit.delta.java.mdd.MddVariable;
@@ -90,7 +90,7 @@ public class MddValuationCollector {
                         if (values.isToken(ass.value)) continue;
                         final Decl<?> decl = ass.variable.getTraceInfo(Decl.class);
                         conjuncts.add(
-                                Eq(decl.getRef(), values.toLitExpr(ass.value, decl.getType())));
+                                reprEq(decl.getRef(), values.toLitExpr(ass.value, decl.getType())));
                     }
                     conjuncts.add(values.formulaOf(terminal.getNode()));
                     paths.add(And(conjuncts));

@@ -15,11 +15,11 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.mdd.node.expression;
 
-import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq;
-import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Neq;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.False;
+import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Not;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.True;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And;
+import static hu.bme.mit.theta.core.utils.ReprEq.reprEq;
 
 import com.google.common.collect.MapMaker;
 import hu.bme.mit.delta.collections.RecursiveIntObjMapView;
@@ -40,6 +40,7 @@ import hu.bme.mit.theta.core.type.anytype.RefExpr;
 import hu.bme.mit.theta.core.type.booltype.AndExpr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.core.type.booltype.FalseExpr;
+import hu.bme.mit.theta.core.type.fptype.FpEqExpr;
 import hu.bme.mit.theta.core.utils.ExprUtils;
 import hu.bme.mit.theta.solver.SolverPool;
 import hu.bme.mit.theta.solver.utils.WithPushPop;
@@ -236,8 +237,8 @@ public class MddExpressionTemplate implements MddNode.Template {
             final var nextDecl = extractDecl.apply(mddVariable.getLower().get().getTraceInfo());
             final ExprSubstitution underApproxSub =
                     new BasicExprSubstitution.Builder()
-                            .put(Eq(nextDecl.getRef(), decl.getRef()), False())
-                            .put(Eq(decl.getRef(), nextDecl.getRef()), False())
+                            .put(reprEq(nextDecl.getRef(), decl.getRef()), False())
+                            .put(reprEq(decl.getRef(), nextDecl.getRef()), False())
                             .build();
             final Expr<BoolType> underapproxExpr = underApproxSub.apply(expr);
 
@@ -258,7 +259,7 @@ public class MddExpressionTemplate implements MddNode.Template {
                 final var underConstants = ExprUtils.getConstants(underapproxExpr);
                 if (underConstants.contains(decl) || underConstants.contains(nextDecl)) {
                     // Check if expr and not(x' = x) is sat
-                    final var andExpr = And(expr, Neq(decl.getRef(), nextDecl.getRef()));
+                    final var andExpr = And(expr, Not(reprEq(decl.getRef(), nextDecl.getRef())));
                     if (checkSat(andExpr, solverPool, satCache) == null) {
                         identityNeeded = true;
                     }
@@ -330,6 +331,9 @@ public class MddExpressionTemplate implements MddNode.Template {
     }
 
     private static LitExpr<?> extractLiteralForDecl(EqExpr<?> eq, Decl<?> decl) {
+        if (eq instanceof FpEqExpr) {
+            return null; // fp.eq does not fix the value: -0 = +0, and NaN equals nothing
+        }
         if (eq.getLeftOp() instanceof RefExpr<?> ref
                 && ref.getDecl().equals(decl)
                 && eq.getRightOp() instanceof LitExpr<?> lit) {

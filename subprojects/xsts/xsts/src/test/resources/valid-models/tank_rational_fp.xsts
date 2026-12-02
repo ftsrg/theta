@@ -1,0 +1,75 @@
+// Water tank. The physical plant is modelled with exact rational arithmetic;
+// the controller is modelled as its code computes, in IEEE floating-point.
+
+type Mode : { Filling, Holding, Draining }
+
+// ---- Plant: ideal, exact ----
+var level   : rational = 50.0             // decimals are exact rationals
+var inflow  : rational = 5 / 2            // integer literals become rationals here: 2.5
+var outflow : rational = 3.5
+
+// ---- Controller: float (fp[8,24]) and double (fp[11,53]) ----
+ctrl var mode : Mode = Holding
+var estimate : fp[8,24]  = 50.0           // 50.0 is exact in float
+var alpha    : fp[8,24]  = 0.1            // rounded to the nearest float, not exactly 0.1
+var peak     : fp[8,24]  = -inf
+var sqError  : fp[11,53] = 0.0
+var spread   : fp[11,53] = 0.0
+var history  : [integer] -> fp[8,24] = [<integer>default <- nan]
+var slot     : integer = 0
+var sensorOk : boolean = true
+
+trans {
+    // Plant step, exact
+    if (mode == Filling) {
+        level := level + inflow * 2;
+    } else if (mode == Draining) {
+        level := level - outflow / 2;
+    }
+    assume 0 <= level && level <= 100;
+
+    // Sensor: a reading in range while the sensor works, NaN once it fails
+    local var reading : fp[8,24];
+    havoc reading;
+    assume sensorOk iff !fpisnan(reading);
+    assume !fpisnan(reading) => (0.0 <= reading && reading <= 100.0);
+
+    // Controller step: every float operation rounds (to nearest even by default)
+    if (!fpisnan(reading)) {
+        estimate := estimate + alpha * (reading - estimate);
+        estimate := fpmin(fpmax(estimate, 0.0), 100.0);
+
+        local var diff : fp[11,53] = fptofp(fpabs(reading - estimate), fp[11,53]);
+        sqError := fpadd[RTZ](sqError, fpmul[RTP](diff, diff));    // explicit rounding modes
+        spread := fpsqrt(sqError / 8.0);
+    }
+    peak := fpmax(peak, estimate);
+    history[slot] := fproundtoint(estimate);
+    slot := (slot + 1) % 8;
+
+    choice {
+        assume estimate > 90.0;
+        mode := Draining;
+    } or {
+        assume estimate < 10.0;
+        mode := Filling;
+    } or {
+        assume !(estimate > 90.0 || estimate < 10.0);
+        mode := Holding;
+    }
+}
+
+init {
+    choice { level := 20.0; } or { level := 80.0; }
+}
+
+env {
+    // the sensor may fail, or recover, at any step
+    local var glitch : boolean;
+    havoc glitch;
+    sensorOk := sensorOk xor glitch;
+}
+
+prop {
+    !fpisnan(estimate) && 0.0 <= estimate && estimate <= 100.0 && peak <= 100.0
+}

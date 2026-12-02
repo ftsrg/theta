@@ -860,6 +860,8 @@ final class Z3TermTransformer {
                     transformSort(((com.microsoft.z3legacy.ArraySort) sort).getRange()));
         } else if (sort instanceof com.microsoft.z3legacy.DatatypeSort) {
             return typeSymbolTable.getType(sort.getName().toString());
+        } else if (sort instanceof com.microsoft.z3legacy.FPSort fpSort) {
+            return FpType.of(fpSort.getEBits(), fpSort.getSBits());
         } else {
             throw new AssertionError("Unsupported sort: " + sort);
         }

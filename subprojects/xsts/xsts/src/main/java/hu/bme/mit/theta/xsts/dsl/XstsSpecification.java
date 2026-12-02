@@ -19,6 +19,7 @@ import static com.google.common.base.Preconditions.checkNotNull;
 import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.And;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Bool;
+import static hu.bme.mit.theta.core.type.fptype.FpExprs.FpAssign;
 import static hu.bme.mit.theta.core.utils.TypeUtils.cast;
 
 import hu.bme.mit.theta.common.collection.CollectionUtil;
@@ -29,9 +30,13 @@ import hu.bme.mit.theta.core.stmt.NonDetStmt;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.core.type.enumtype.EnumType;
+import hu.bme.mit.theta.core.type.fptype.FpType;
+import hu.bme.mit.theta.core.type.inttype.IntType;
+import hu.bme.mit.theta.core.type.rattype.RatType;
 import hu.bme.mit.theta.core.utils.ExprUtils;
 import hu.bme.mit.theta.core.utils.StmtUtils;
 import hu.bme.mit.theta.xsts.XSTS;
+import hu.bme.mit.theta.xsts.dsl.gen.XstsDslParser.VariableDeclarationContext;
 import hu.bme.mit.theta.xsts.dsl.gen.XstsDslParser.XstsContext;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -163,14 +168,17 @@ public class XstsSpecification implements DynamicScope {
                                                                     });
                                                 }
                                                 initExprs.add(
-                                                        Eq(
-                                                                var.getRef(),
+                                                        createInitExpr(
+                                                                varDeclContext,
+                                                                var,
                                                                 new XstsExpression(
                                                                                 scope,
                                                                                 typeTable,
                                                                                 varDeclContext
                                                                                         .initValue)
-                                                                        .instantiate(env)));
+                                                                        .instantiate(
+                                                                                env,
+                                                                                var.getType())));
                                                 if (var.getType() instanceof EnumType) env.pop();
                                             }
                                             env.define(symbol, var);
@@ -213,5 +221,20 @@ public class XstsSpecification implements DynamicScope {
     @Override
     public void declareAll(Collection<? extends Symbol> symbols) {
         symbolTable.addAll(symbols);
+    }
+
+    // Eq on fp values is IEEE equality, which no value satisfies with NaN
+    private static Expr<BoolType> createInitExpr(
+            final VariableDeclarationContext ctx, final VarDecl<?> var, final Expr<?> value) {
+        final boolean intToRat =
+                var.getType() instanceof RatType && value.getType() instanceof IntType;
+        if (!value.getType().equals(var.getType()) && !intToRat) {
+            throw new ParseException(
+                    ctx, "Type of " + var + " is incompatible with initial value " + value);
+        }
+        if (var.getType() instanceof FpType fpType) {
+            return FpAssign(cast(var.getRef(), fpType), cast(value, fpType));
+        }
+        return Eq(var.getRef(), value);
     }
 }
