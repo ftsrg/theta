@@ -56,6 +56,7 @@ import hu.bme.mit.theta.core.type.fptype.FpExprs;
 import hu.bme.mit.theta.core.type.fptype.FpRoundingMode;
 import hu.bme.mit.theta.core.type.fptype.FpType;
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr;
+import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.core.type.rattype.RatType;
 import hu.bme.mit.theta.core.utils.BvUtils;
 import hu.bme.mit.theta.core.utils.FpUtils;
@@ -448,8 +449,8 @@ final class XstsExpression {
                 final MultiplicativeExprContext ctx) {
             final boolean bv =
                     leftOp.getType() instanceof BvType || rightOp.getType() instanceof BvType;
-            final boolean fp =
-                    leftOp.getType() instanceof FpType || rightOp.getType() instanceof FpType;
+            final boolean integers =
+                    leftOp.getType() instanceof IntType && rightOp.getType() instanceof IntType;
             switch (oper.getType()) {
                 case MUL:
                     return createMulExpr(leftOp, rightOp);
@@ -462,17 +463,19 @@ final class XstsExpression {
                     return createDivExpr(leftOp, rightOp);
 
                 case MOD:
-                    if (bv || fp) {
+                    if (!integers) {
                         throw new ParseException(
                                 ctx,
-                                "'%' is not defined here: use bvsmod, bvurem, bvsrem or fprem");
+                                "'%' is only defined on integers: use bvsmod, bvurem, bvsrem or"
+                                        + " fprem");
                     }
                     return createModExpr(leftOp, rightOp);
 
                 case REM:
-                    if (bv || fp) {
+                    if (!integers) {
                         throw new ParseException(
-                                ctx, "'rem' is not defined here: use bvurem, bvsrem or fprem");
+                                ctx,
+                                "'rem' is only defined on integers: use bvurem, bvsrem or fprem");
                     }
                     return createRemExpr(leftOp, rightOp);
 

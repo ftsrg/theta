@@ -260,6 +260,11 @@ public class XstsBoundedCheckerTest {
                         "src/test/resources/property/fp_not_one.prop",
                         false
                     },
+                    {
+                        "src/test/resources/model/readme_numeric.xsts",
+                        "src/test/resources/property/readme_numeric.prop",
+                        true
+                    },
                 });
     }
 

@@ -129,6 +129,8 @@ class XstsTypesTest {
         "var x : fp[8,24] = 1.0|fpabs[RTZ](x) == x",
         "var x : fp[8,24] = 1.0|fpadd[XYZ](x, x) == x",
         "var x : fp[8,24] = 1.0|x % 2.0 == x",
+        "var r : rational = 1.0|r % 2 == r",
+        "var r : rational = 1.0|r rem 2 == r",
         "var i : integer = 1.5|true",
         "var y : fp[8,24] = 1.0\nvar x : fp[11,53] = y|true",
       ]

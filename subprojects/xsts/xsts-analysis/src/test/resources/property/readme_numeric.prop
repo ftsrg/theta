@@ -1,0 +1,4 @@
+prop {
+    // 250 and 253 are -6 and -3 as signed 8-bit numbers
+    level >= 0 && !fpisnan(x) && bvsle(counter, 8'd0)
+}

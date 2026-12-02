@@ -1,0 +1,17 @@
+var level   : rational  = 50.0           // exact
+var x       : fp[8,24]  = 0.1            // the float nearest to 0.1
+var total   : fp[11,53] = 0.0
+var counter : bv[8]     = 8'd250
+
+trans {
+    assume counter != 8'd0;
+    level := level + 5 / 2;              // exactly 2.5 more in each step
+    x := x + 0.1;                        // rounded float addition
+    total := fpadd[RTZ](total, fptofp(fpabs(x), fp[11,53]));
+    counter := counter + 8'd3;           // 250, 253, then wraps around to 0 and stops
+}
+
+init {}
+
+env {}
+
