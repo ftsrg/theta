@@ -15,11 +15,11 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.mdd.node.expression;
 
-import static hu.bme.mit.theta.analysis.algorithm.bounded.ReprEq.reprEq;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Exists;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Not;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.True;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And;
+import static hu.bme.mit.theta.core.utils.ReprEq.reprEq;
 
 import com.google.common.collect.BiMap;
 import com.google.common.collect.HashBiMap;

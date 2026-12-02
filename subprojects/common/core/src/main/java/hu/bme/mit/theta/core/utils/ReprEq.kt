@@ -15,7 +15,7 @@
  */
 @file:JvmName("ReprEq")
 
-package hu.bme.mit.theta.analysis.algorithm.bounded
+package hu.bme.mit.theta.core.utils
 
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq

@@ -15,11 +15,11 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.mdd.node.expression;
 
-import static hu.bme.mit.theta.analysis.algorithm.bounded.ReprEq.reprEq;
 import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.*;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.*;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Not;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
+import static hu.bme.mit.theta.core.utils.ReprEq.reprEq;
 
 import com.google.common.base.Preconditions;
 import com.koloboke.collect.map.hash.HashIntObjMap;

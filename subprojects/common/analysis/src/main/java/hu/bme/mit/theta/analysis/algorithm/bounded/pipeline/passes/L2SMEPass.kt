@@ -23,7 +23,6 @@ import hu.bme.mit.theta.analysis.algorithm.bounded.MonolithicExpr
 import hu.bme.mit.theta.analysis.algorithm.bounded.action
 import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.DirectionalMonolithicExprPass
 import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.MonolithicExprPassResult
-import hu.bme.mit.theta.analysis.algorithm.bounded.reprEq
 import hu.bme.mit.theta.analysis.expl.ExplState
 import hu.bme.mit.theta.analysis.expr.ExprAction
 import hu.bme.mit.theta.core.decl.Decl
@@ -45,6 +44,7 @@ import hu.bme.mit.theta.core.type.bvtype.BvType
 import hu.bme.mit.theta.core.type.fptype.FpType
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory
+import hu.bme.mit.theta.core.utils.reprEq
 
 /**
  * Liveness-to-safety transformation for MonolithicExpr. With a [MonolithicExpr.livenessWitness],

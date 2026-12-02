@@ -15,9 +15,9 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.mdd.trace;
 
-import static hu.bme.mit.theta.analysis.algorithm.bounded.ReprEq.reprEq;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Or;
+import static hu.bme.mit.theta.core.utils.ReprEq.reprEq;
 
 import hu.bme.mit.delta.java.mdd.MddHandle;
 import hu.bme.mit.delta.java.mdd.MddVariable;
