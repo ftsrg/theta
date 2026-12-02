@@ -54,18 +54,18 @@ object Deps {
     )
     val z3legacy = "lib/com.microsoft.z3legacy.jar"
 
-    val javasmt = "org.sosy-lab:java-smt:6.0.0-499-gf35a21a8e" // hardcoded because deps also hardcoded
+    val javasmt = "org.sosy-lab:java-smt:7.0.0-42-g3c3028e23" // hardcoded because deps also hardcoded
     val javasmtDeps = mapOf(
         "de.uni-freiburg.informatik.ultimate:smtinterpol:2.5-1242-g5c50fb6d" to setOf(), // no deps
         "io.github.uuverifiers:princess_2.13:2025-11-17" to setOf(), // no deps
         "io.github.uuverifiers:ostrich_2.13:2.0" to setOf(), // no deps
-        "org.sosy-lab:javasmt-solver-mathsat:5.6.15" to setOf("libmathsat5j.so", "mathsat5j.dll", "mathsat.dll", "gmp.dll"),
+        "org.sosy-lab:javasmt-solver-mathsat:5.6.19" to setOf("libmathsat5j.so", "mathsat5j.dll", "mathsat.dll", "gmp.dll"),
         "org.sosy-lab:javasmt-solver-opensmt:2.9.2-ge4c80308" to setOf("libopensmtj.so"),
         "org.sosy-lab:javasmt-solver-cvc4:1.8-prerelease-2020-06-24-g7825d8f28:CVC4" to setOf("libcvc4.so", "libcvc4jni.so", "libcvc4parser.so"),
         "org.sosy-lab:javasmt-solver-cvc5:2026-02-26-d22638a" to setOf("libcvc5jni.dll", "libcvc5jni.dylib", "libcvc5jni.so"),
         "org.sosy-lab:javasmt-solver-bitwuzla:0.9.0-gd13ef925" to setOf("libbitwuzlaj.dll", "libbitwuzlaj.so"),
-        "org.sosy-lab:javasmt-yices2:6.0.0-141-g04134287c" to setOf(), // no deps
-        "org.sosy-lab:javasmt-solver-yices2:2.7.0-gdc5687ca" to setOf("libyices2java.so", "yices2java.dll")
+        "org.sosy-lab:javasmt-yices2:7.0.0-42-g3c3028e23" to setOf(), // no deps
+        "org.sosy-lab:javasmt-solver-yices2:2.7.0-4f83bf00e" to setOf("libyices2java.so", "yices2java.dll")
     )
     val eldarica = "io.github.uuverifiers:eldarica_2.13:${Versions.eldarica}"
 

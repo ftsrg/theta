@@ -22,7 +22,6 @@ import hu.bme.mit.theta.solver.UCSolver;
 import hu.bme.mit.theta.solver.UserPropagator;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.stream.Stream;
 import org.sosy_lab.common.ShutdownManager;
 import org.sosy_lab.common.configuration.Configuration;
@@ -35,7 +34,6 @@ import org.sosy_lab.java_smt.api.InterpolatingProverEnvironment;
 import org.sosy_lab.java_smt.api.ProverEnvironment;
 import org.sosy_lab.java_smt.api.SolverContext;
 import org.sosy_lab.java_smt.api.SolverContext.ProverOptions;
-import org.sosy_lab.java_smt.solvers.yices2.PushPopYices2Prover;
 
 public final class JavaSMTSolverFactory implements SolverFactory {
     private final Solvers solver;
@@ -86,11 +84,12 @@ public final class JavaSMTSolverFactory implements SolverFactory {
             this.solver = solver;
             itpConfig = Configuration.fromCmdLineArguments(args);
             // JavaSMT defaults Yices to MCSAT, the only backend that interpolates, but DPLL(T) is
-            // far faster on difference logic.
+            // far faster on difference logic. Push-pop is the cheapest mode allowing assumptions.
             config =
                     Configuration.builder()
                             .copyFrom(itpConfig)
                             .setOption("solver.yices2.solverType", "dpllt")
+                            .setOption("solver.yices2.mode", "push-pop")
                             .build();
             logger = BasicLogManager.create(config);
         } catch (InvalidConfigurationException e) {
@@ -128,7 +127,8 @@ public final class JavaSMTSolverFactory implements SolverFactory {
             final JavaSMTTermTransformer termTransformer =
                     new JavaSMTTermTransformer(symbolTable, context);
 
-            final ProverEnvironment prover = newProver(context, ProverOptions.GENERATE_MODELS);
+            final ProverEnvironment prover =
+                    context.newProverEnvironment(ProverOptions.GENERATE_MODELS);
 
             return new JavaSMTSolver(
                     symbolTable,
@@ -196,10 +196,8 @@ public final class JavaSMTSolverFactory implements SolverFactory {
                     new JavaSMTTermTransformer(symbolTable, context);
 
             final ProverEnvironment prover =
-                    newProver(
-                            context,
-                            ProverOptions.GENERATE_MODELS,
-                            ProverOptions.GENERATE_UNSAT_CORE);
+                    context.newProverEnvironment(
+                            ProverOptions.GENERATE_MODELS, ProverOptions.GENERATE_UNSAT_CORE);
 
             return new JavaSMTSolver(
                     symbolTable,
@@ -211,17 +209,6 @@ public final class JavaSMTSolverFactory implements SolverFactory {
         } catch (InvalidConfigurationException e) {
             throw new JavaSMTSolverException(e);
         }
-    }
-
-    private ProverEnvironment newProver(SolverContext context, ProverOptions... options) {
-        // Loading the Yices prover class loads the Yices native library, which some platforms lack.
-        if (solver == Solvers.YICES2) {
-            final ProverEnvironment yices = PushPopYices2Prover.create(context, Set.of(options));
-            if (yices != null) {
-                return yices;
-            }
-        }
-        return context.newProverEnvironment(options);
     }
 
     @Override
