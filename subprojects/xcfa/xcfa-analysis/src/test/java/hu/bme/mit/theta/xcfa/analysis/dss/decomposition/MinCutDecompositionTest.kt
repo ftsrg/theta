@@ -353,4 +353,94 @@ class MinCutDecompositionTest {
     assertFalse(cut.exhaustive)
     assertEquals(2, cut.blockGraph.blocks.size)
   }
+
+  /** Checks before, inside and after a loop, all failing into one location before the error. */
+  private fun checkedLoop() =
+    xcfa("checked-loop") {
+        procedure("main") {
+          "x" type Int()
+          (init to "check1") { havoc("x") }
+          ("check1" to "fail") { assume("(< x 0)") }
+          ("check1" to "pre") { assume("(>= x 0)") }
+          ("pre" to "loophead") { "x" assign "(+ x 1)" }
+          ("loophead" to "body") { assume("(< x 9)") }
+          ("body" to "fail") { assume("(= x 5)") }
+          ("body" to "loophead") { "x" assign "(+ x 1)" }
+          ("loophead" to "after") { assume("(>= x 9)") }
+          ("after" to "fail") { assume("(> x 9)") }
+          ("after" to final) { assume("(<= x 9)") }
+          ("fail" to err) { nop() }
+        }
+      }
+      .procedures
+      .single()
+
+  @Test
+  fun `with internal error edges, checks on both sides of the cut do not forbid it`() {
+    val procedure = checkedLoop()
+    val cut =
+      MinCutDecomposition(
+          blockCount = 3,
+          loopHandling = CutLoopHandling.FORBID,
+          internalErrorEdges = true,
+        )
+        .cut(procedure)
+    val graph = cut.blockGraph
+    graph.checkConsistency()
+
+    assertEquals(null, cut.fallbackReason)
+    assertTrue(graph.blocks.size >= 2) { cut.describe().toString() }
+    assertTrue(cut.cutLocations.none { it.name == "fail" || it.error })
+    assertTrue(graph.blocks.none { it.id in it.successorIds })
+    // the loop stays in one block, and every block with a failing check holds the error
+    val loop = graph.blocks.filter { block -> block.edges.any { it.source.name == "body" } }
+    assertEquals(1, loop.size)
+    assertTrue(loop.single().edges.any { it.source.name == "body" && it.target.name == "loophead" })
+    for (block in graph.blocks) {
+      if (block.edges.any { it.target.name == "fail" }) assertTrue(block.locations.any { it.error })
+    }
+    val covered = graph.blocks.flatMapTo(hashSetOf()) { it.edges }
+    assertTrue(procedure.edges.all { it in covered })
+  }
+
+  @Test
+  fun `without internal error edges, the shared error part forbids such a cut`() {
+    val procedure = checkedLoop()
+    val withErrors =
+      MinCutDecomposition(
+          blockCount = 3,
+          loopHandling = CutLoopHandling.FORBID,
+          internalErrorEdges = true,
+        )
+        .cut(procedure)
+    val plain =
+      MinCutDecomposition(blockCount = 3, loopHandling = CutLoopHandling.FORBID).cut(procedure)
+    // the plain cut can only end a block at the error part, never between two checks
+    assertTrue(withErrors.cutLocations.toSet() != plain.cutLocations.toSet()) {
+      "${withErrors.describe()} vs ${plain.describe()}"
+    }
+  }
+
+  @Test
+  fun `with internal error edges, a search out of budget cuts along the spine`() {
+    val procedure = checkedLoop()
+    val cut =
+      MinCutDecomposition(
+          blockCount = 3,
+          loopHandling = CutLoopHandling.FORBID,
+          searchBudget = 1,
+          internalErrorEdges = true,
+        )
+        .cut(procedure)
+    val graph = cut.blockGraph
+    graph.checkConsistency()
+
+    assertEquals(3, graph.blocks.size) { cut.describe().toString() }
+    assertTrue(cut.cutLocations.none { it.name in setOf("loophead", "body", "fail") || it.error })
+    // a chain: one root, every block has at most one successor, no cycle
+    assertEquals(1, graph.blocks.count { it.isRoot })
+    assertTrue(graph.blocks.all { it.successorIds.size <= 1 && it.id !in it.successorIds })
+    val loop = graph.blocks.single { block -> block.edges.any { it.source.name == "body" } }
+    assertTrue(loop.edges.any { it.source.name == "body" && it.target.name == "loophead" })
+  }
 }

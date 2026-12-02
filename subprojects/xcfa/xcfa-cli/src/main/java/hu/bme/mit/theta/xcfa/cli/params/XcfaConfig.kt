@@ -583,6 +583,8 @@ data class BoundedConfig(
     description = "One step per loop-free block instead of per edge (single-threaded reachability)",
   )
   var blockEncoding: Boolean = false,
+  /** With [blockEncoding], keeps the states at dead ends and expands traces edge by edge (DSS). */
+  var blockEncodingKeepsExits: Boolean = false,
   val bmcConfig: BMCConfig = BMCConfig(),
   val indConfig: InductionConfig = InductionConfig(),
   val itpConfig: InterpolationConfig = InterpolationConfig(),

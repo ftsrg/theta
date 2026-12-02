@@ -78,6 +78,43 @@ class XcfaCliDssTest {
         .flatMap { d -> listOf("loop", "loop_unsafe").map { Arguments.of(d.name, it) } }
         .stream()
 
+    /**
+     * Block-encoded bounded checkers: KIND alone where it proves, behind a budgeted CEGAR on loops.
+     * The unsafe programs fail after the first block, so a lost postcondition shows.
+     */
+    @JvmStatic
+    fun blockEncodingCases(): Stream<Arguments> {
+      val decompositions =
+        listOf(
+          listOf("--dss-decomposition", "NONE"),
+          listOf("--dss-decomposition", "LINEAR"),
+          listOf(
+            "--dss-decomposition",
+            "MERGE_ACYCLIC_PORTS",
+            "--dss-internal-error-edges",
+            "true",
+          ),
+          listOf("--dss-decomposition", "MIN_CUT_ACYCLIC", "--dss-cut-ports", "true"),
+        )
+      val checkers =
+        mapOf(
+          "safe" to listOf("--dss-checker-backends", "KIND"),
+          "unsafe" to listOf("--dss-checker-backends", "KIND"),
+          "branches" to listOf("--dss-checker-backends", "KIND"),
+          "branches_unsafe" to listOf("--dss-checker-backends", "KIND"),
+          "loop" to listOf("--dss-checker-backends", "KIND,CEGAR", "--dss-checker-budget", "5000"),
+          "loop_unsafe" to
+            listOf("--dss-checker-backends", "KIND,CEGAR", "--dss-checker-budget", "5000"),
+        )
+      return decompositions
+        .flatMap { d ->
+          checkers.map { (program, c) ->
+            Arguments.of(d + c + listOf("--dss-block-encoding", "true"), program)
+          }
+        }
+        .stream()
+    }
+
     @JvmStatic
     fun directedDecompositions(): Stream<Arguments> =
       listOf("BACKWARD", "BIDIRECTIONAL")
@@ -204,6 +241,32 @@ class XcfaCliDssTest {
           listOf("--dss-violation-conditions", "PATHS", "--dss-known-path-search", "false"),
           listOf("--dss-violation-conditions", "PATHS", "--dss-violation-messages", "PER_PATH"),
           listOf("--dss-start-state-atoms", "false"),
+          listOf("--dss-internal-error-edges", "true"),
+          listOf(
+            "--dss-internal-error-edges",
+            "true",
+            "--dss-merge-block-count",
+            "8",
+            "--dss-decomposition",
+            "MERGE_ACYCLIC_PORTS",
+          ),
+          listOf("--dss-internal-error-edges", "true", "--dss-executor", "PROCESS"),
+          listOf(
+            "--dss-internal-error-edges",
+            "true",
+            "--dss-decomposition",
+            "MIN_CUT_ACYCLIC",
+            "--dss-cut-block-count",
+            "3",
+          ),
+          listOf(
+            "--dss-decomposition",
+            "MIN_CUT_ACYCLIC",
+            "--dss-cut-ports",
+            "true",
+            "--dss-cut-block-count",
+            "8",
+          ),
           listOf(
             "--dss-violation-conditions",
             "PATHS",
@@ -703,6 +766,44 @@ class XcfaCliDssTest {
       dssVerdict("assert_unsafe", property = "no-assertion-violation")
         .contains("SafetyResult Unsafe")
     )
+  }
+
+  @ParameterizedTest(name = "{0} on {1}")
+  @MethodSource("blockEncodingCases")
+  fun `block-encoded bounded checkers give the right verdict`(
+    options: List<String>,
+    program: String,
+  ) {
+    assertTrue(dssVerdict(program, *options.toTypedArray()).contains(expected(program)))
+  }
+
+  @Test
+  fun `a block-encoded KIND finds the heap over-read`() {
+    val verdict =
+      dssVerdict(
+        "heap_oob",
+        "--dss-checker-backends",
+        "KIND",
+        "--dss-block-encoding",
+        "true",
+        "--dss-internal-error-edges",
+        "true",
+        "--memory-model",
+        "bytes",
+        property = "valid-memsafety",
+      )
+    assertTrue(verdict.contains("SafetyResult Unsafe")) { verdict }
+  }
+
+  @Test
+  fun `the block graph file lists every block with its edges`() {
+    val file = java.io.File.createTempFile("dss-blocks", ".json").apply { deleteOnExit() }
+    val (output, thrown) =
+      runDss("unsafe", "--dss-decomposition", "LINEAR", "--dss-block-graph-file", file.path)
+    assertEquals(null, thrown) { output }
+    val json = file.readText()
+    assertTrue(json.startsWith("[[{\"id\":\"L") && json.endsWith("]]")) { json }
+    assertTrue("\"edges\":[[" in json && "\"successors\":[" in json) { json }
   }
 
   @Test

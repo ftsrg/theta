@@ -37,6 +37,7 @@ import hu.bme.mit.theta.core.type.fptype.FpType
 import hu.bme.mit.theta.core.type.inttype.IntType
 import hu.bme.mit.theta.core.type.rattype.RatType
 import hu.bme.mit.theta.core.utils.ExprUtils
+import hu.bme.mit.theta.xcfa.analysis.isInlined
 import hu.bme.mit.theta.xcfa.model.EmptyMetaData
 import hu.bme.mit.theta.xcfa.model.NondetLabel
 import hu.bme.mit.theta.xcfa.model.NopLabel
@@ -76,10 +77,14 @@ class ProgramReversal(
 private const val REVERSED_SUFFIX = "__rev"
 private const val TEMPORARY_PREFIX = "__dss_rev_"
 
-/** Reverses the single procedure of [xcfa]; labels without an exact reversal throw. */
+/**
+ * Reverses the procedure DSS analyzes: the single procedure of [xcfa], or of an inlined program its
+ * single initial one, as the others are never called. Labels without an exact reversal throw.
+ */
 fun reverseProgram(xcfa: XCFA): ProgramReversal {
   val original =
-    xcfa.procedures.singleOrNull()
+    (if (xcfa.isInlined) xcfa.initProcedures.singleOrNull()?.first
+    else xcfa.procedures.singleOrNull())
       ?: throw UnsupportedOperationException("DSS can only reverse single-procedure programs")
 
   val canReachError = LinkedHashSet<XcfaLocation>()

@@ -32,6 +32,7 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationMessages
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationStorage
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.CutSizeMeasure
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.DEFAULT_CUT_BLOCK_COUNT
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.DEFAULT_TARGET_BLOCK_COUNT
 import hu.bme.mit.theta.xcfa.analysis.por.*
 import kotlinx.serialization.Serializable
 
@@ -149,6 +150,50 @@ data class DssConfig(
         "single block (0: any cut is kept)",
   )
   var cutMinBlockSize: Int = 0,
+  @Parameter(
+    names = ["--dss-merge-block-count"],
+    hidden = true,
+    description = "MERGE*: the block count the merging aims for (CPAchecker: 2)",
+  )
+  var mergeBlockCount: Int = DEFAULT_TARGET_BLOCK_COUNT,
+  @Parameter(
+    names = ["--dss-internal-error-edges"],
+    hidden = true,
+    description =
+      "LINEAR, MERGE* and MIN_CUT*: edges into the part of the procedure that can only reach an " +
+        "error stay " +
+        "inside the blocks, instead of ending them, so failing checks add no block boundaries",
+    arity = 1,
+  )
+  var internalErrorEdges: Boolean = false,
+  @Parameter(
+    names = ["--dss-cut-ports"],
+    hidden = true,
+    description =
+      "MIN_CUT_ACYCLIC: cut along the spine and split every branch region larger than a block " +
+        "into one block per arm, recursively (--dss-cut-block-count sets the block size: about " +
+        "the procedure's size divided by it); keeps error edges inside the blocks",
+    arity = 1,
+  )
+  var cutPorts: Boolean = false,
+  @Parameter(
+    names = ["--dss-block-encoding"],
+    hidden = true,
+    description =
+      "Bounded block checkers (BMC, KIND, IMC) take one step per loop-free stretch of a block " +
+        "instead of per edge, as --block-encoding does; the block's exit is kept for its " +
+        "postcondition",
+    arity = 1,
+  )
+  var blockEncoding: Boolean = false,
+  @Parameter(
+    names = ["--dss-block-graph-file"],
+    hidden = true,
+    description =
+      "Writes the block graph (each block's ends, successors and edges, by location name) to " +
+        "this file as JSON, before the analysis starts",
+  )
+  var blockGraphFile: String? = null,
   @Parameter(
     names = ["--dss-direction"],
     hidden = true,

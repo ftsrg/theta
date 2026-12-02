@@ -38,6 +38,7 @@ import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.LinearBlockDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.MergeBlockDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.MinCutDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SelfLoopAbsorbingDecomposition
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SpinePortDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cut
 import hu.bme.mit.theta.xcfa.analysis.dss.ensureDefaultSolversRegistered
 import hu.bme.mit.theta.xcfa.cli.checkers.getCegarChecker
@@ -363,6 +364,106 @@ class DssVerdictTest {
         main.start()
       }
 
+    /** Checks whose failures share one location before the error, as memory-safety checks do. */
+    private fun checkedLoopXcfa(safe: Boolean): XCFA =
+      xcfa("checked-loop") {
+        val main =
+          procedure("main") {
+            "x" type Int()
+            "n" type Int()
+            (init to "branch") {
+              "x" assign "0"
+              havoc("n")
+            }
+            ("branch" to final) { assume("(< n 0)") }
+            ("branch" to "loophead") { assume("(>= n 0)") }
+            ("loophead" to "check") { assume("(< x n)") }
+            val bad = if (safe) "(< x 0)" else "(= x 2)"
+            ("check" to "fail") { assume(bad) }
+            ("check" to "body") { assume("(not $bad)") }
+            ("body" to "loophead") { "x" assign "(+ x 1)" }
+            ("loophead" to "afterloop") { assume("(>= x n)") }
+            ("afterloop" to "fail") { assume("(/= x n)") }
+            ("afterloop" to final) { assume("(= x n)") }
+            ("fail" to err) { nop() }
+          }
+        main.start()
+      }
+
+    /** A branch whose short arm and long arm (with a loop) both have checks, as in cwe125. */
+    private fun branchAroundLoopXcfa(safe: Boolean): XCFA =
+      xcfa("branch-around-loop") {
+        val main =
+          procedure("main") {
+            "x" type Int()
+            "n" type Int()
+            (init to "check1") {
+              "x" assign "0"
+              havoc("n")
+            }
+            ("check1" to final) { assume("(< n 0)") }
+            ("check1" to "X") { assume("(>= n 0)") }
+            ("X" to "short1") { assume("(< n 3)") }
+            ("short1" to "fail") { assume("(> x n)") }
+            ("short1" to "Y") { assume("(<= x n)") }
+            ("X" to "loophead") { assume("(>= n 3)") }
+            ("loophead" to "body") { assume("(< x n)") }
+            val bad = if (safe) "(< x 0)" else "(= x 4)"
+            ("body" to "fail") { assume(bad) }
+            ("body" to "loophead") {
+              assume("(not $bad)")
+              "x" assign "(+ x 1)"
+            }
+            ("loophead" to "Y") { assume("(>= x n)") }
+            ("Y" to "fail") { assume("(> x (+ n 1))") }
+            ("Y" to final) { assume("(<= x (+ n 1))") }
+            ("fail" to err) { nop() }
+          }
+        main.start()
+      }
+
+    /** The decompositions that keep error edges inside the blocks. */
+    private val internalErrorEdges: Map<String, (XcfaProcedure) -> BlockGraph> =
+      LinearBlockDecomposition(internalErrorEdges = true).let { linear ->
+        mapOf(
+          "LINEAR" to linear::decompose,
+          "MERGE" to MergeBlockDecomposition(linearDecomposition = linear)::decompose,
+          "ACYCLIC" to AcyclicMergeDecomposition(linearDecomposition = linear)::decompose,
+          "ACYCLIC_PORTS" to
+            AcyclicMergeDecomposition(
+              targetBlockCount = 8,
+              linearDecomposition = linear,
+              portBlockLimit = DEFAULT_PORT_BLOCK_LIMIT,
+            )::decompose,
+          "MIN_CUT_ACYCLIC" to
+            MinCutDecomposition(
+              blockCount = 3,
+              loopHandling = CutLoopHandling.FORBID,
+              internalErrorEdges = true,
+            )::decompose,
+          "MIN_CUT_ACYCLIC_PORTS" to SpinePortDecomposition(blockCount = 12)::decompose,
+        )
+      }
+
+    @JvmStatic
+    fun internalErrorEdgeCases(): Stream<Arguments> {
+      val programs =
+        listOf("checked loop", "error inside a loop", "guarded loop", "branch around a loop")
+      return programs
+        .flatMap { program ->
+          internalErrorEdges.keys.flatMap { decomposition ->
+            listOf(true, false).map { Arguments.of(program, decomposition, it) }
+          }
+        }
+        // The loop stays a cycle of blocks there, where DSS need not terminate on a safe program
+        .filterNot {
+          it.get()[0] != "guarded loop" &&
+            it.get()[1] in setOf("LINEAR", "MERGE") &&
+            it.get()[2] == true
+        }
+        .stream()
+    }
+
     private fun errorInLoopXcfa(safe: Boolean): XCFA =
       xcfa("error-in-loop") {
         val main =
@@ -565,6 +666,20 @@ class DssVerdictTest {
   ) {
     val xcfa = programs.getValue(program)(safe)
     val blockGraph = decomposition.decompose(xcfa.procedures.single())
+    assertEquals(expected(safe), checkDecomposed(xcfa, blockGraph))
+  }
+
+  @ParameterizedTest(name = "{0}, {1}, safe={2}")
+  @MethodSource("internalErrorEdgeCases")
+  fun `blocks that keep their error edges give the verdict of the program`(
+    program: String,
+    decomposition: String,
+    safe: Boolean,
+  ) {
+    val extra =
+      mapOf("checked loop" to ::checkedLoopXcfa, "branch around a loop" to ::branchAroundLoopXcfa)
+    val xcfa = (programs + extra).getValue(program)(safe)
+    val blockGraph = internalErrorEdges.getValue(decomposition)(xcfa.procedures.single())
     assertEquals(expected(safe), checkDecomposed(xcfa, blockGraph))
   }
 

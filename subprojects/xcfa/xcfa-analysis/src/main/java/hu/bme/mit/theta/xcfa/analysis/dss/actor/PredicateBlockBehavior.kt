@@ -65,6 +65,7 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.combinePredPrecs
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.computeBoundedViolationCondition
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.computePathViolationCondition
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.computeViolationCondition
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.describeTies
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.extractBlockXcfa
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.getPredPrec
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.hasInternalCycle
@@ -152,6 +153,12 @@ class PredicateBlockBehavior(
    * takes its violation conditions from a run from top instead of from the preconditions.
    */
   private val newOriginFromTop: Boolean = false,
+  /**
+   * Every run's exit gets an edge into the error, with a `false` condition when there is no
+   * violation condition: a block-encoded checker drops what cannot reach the error, and the exit's
+   * states are the postcondition.
+   */
+  private val exitEdge: Boolean = false,
 ) : DssBlockBehavior {
 
   init {
@@ -854,7 +861,7 @@ class PredicateBlockBehavior(
         sourceProcedure,
         block,
         precondition = And(start.state, startRestriction()).takeUnless { it == True() },
-        violationCondition = violationCondition,
+        violationCondition = violationCondition ?: False().takeIf { exitEdge },
         keepSpecificationTargets = keepSpecificationTargets,
       )
     val initialPredicates =
@@ -1032,6 +1039,7 @@ class PredicateBlockBehavior(
     start: Summary,
     violationCondition: Expr<BoolType>?,
   ): List<PathViolation> {
+    var recurring: Expr<BoolType>? = null
     repeat(MAX_PATH_INSTANCES) {
       val exclusions = pathViolationsSoFar.flatMap { exclusionsOf(it, start.state) }
       val outside = start.copy(state = And(start.state, Not(Or(exclusions))))
@@ -1045,13 +1053,19 @@ class PredicateBlockBehavior(
         check(path.condition in pathInstances) {
           "Block ${block.id}: an excluded error path recurred: ${path.condition}"
         }
+        recurring = path.condition
         addInstance(path.condition, outside.state)
       }
     }
     throw DssUndecidedQueryException(
       IllegalStateException(
         "Block ${block.id}: a known error path still recurs after $MAX_PATH_INSTANCES instances " +
-          "of its nondeterministic values were excluded"
+          "of its nondeterministic values were excluded; " +
+          recurring.let { if (it == null) "no recurring path" else describeTies(it) } +
+          "; last instances: " +
+          recurring?.let {
+            pathInstances[it]?.takeLast(2)?.joinToString(" | ") { i -> "$i".take(600) }
+          }
       )
     )
   }

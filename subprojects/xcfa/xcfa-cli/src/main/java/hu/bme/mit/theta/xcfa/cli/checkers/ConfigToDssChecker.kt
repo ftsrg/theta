@@ -101,8 +101,10 @@ import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.DssBlockDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.LinearBlockDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.MergeBlockDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.MinCutDecomposition
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.NO_PORT_BLOCKS
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SelfLoopAbsorbingDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SingleBlockDecomposition
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SpinePortDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cut
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cutBlock
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.getStatistics
@@ -252,6 +254,11 @@ fun getDssChecker(
     },
   )
 
+  dssConfig.blockGraphFile?.let { path ->
+    val graphs = listOfNotNull(forwardGraph, backwardGraph)
+    Files.writeString(Paths.get(path), graphs.joinToString(",", "[", "]") { it.toJson() })
+  }
+
   require(dssConfig.checkerBackends.isNotEmpty()) {
     "--dss-checker-backends must list at least one backend"
   }
@@ -280,6 +287,9 @@ fun getDssChecker(
       "CONCURRENT --dss-executor"
   }
   require(dssConfig.conjectureGas > 0) { "--dss-conjecture-gas must be positive" }
+  require(!dssConfig.cutPorts || dssConfig.decomposition == DssDecomposition.MIN_CUT_ACYCLIC) {
+    "--dss-cut-ports needs --dss-decomposition MIN_CUT_ACYCLIC"
+  }
   require(dssConfig.checkerBudgetMs >= 0) { "--dss-checker-budget cannot be negative" }
   require(
     dssConfig.checkerBudgetMs == 0L ||
@@ -355,9 +365,12 @@ fun getDssChecker(
         else
           getDefaultConfig(backend).also { config ->
             blockSolver?.let { config.useSolver(it) }
+            val bounded = config.backendConfig.specConfig as BoundedConfig
             // Postconditions and witness invariants must be over program variables
-            (config.backendConfig.specConfig as BoundedConfig).interpolateProof =
-              dssConfig.interpolateBoundedProofs
+            bounded.interpolateProof = dssConfig.interpolateBoundedProofs
+            // The block's exit must survive the encoding: its states are the postcondition
+            bounded.blockEncoding = dssConfig.blockEncoding
+            bounded.blockEncodingKeepsExits = dssConfig.blockEncoding
           }
       return@blockCheckers { blockXcfa: XCFA ->
         if (backend == Backend.CEGAR) {
@@ -440,6 +453,7 @@ fun getDssChecker(
           preconditionHandling = dssConfig.preconditionHandling,
           loopPredecessorIds = graph.loopPredecessorIds(block),
           newOriginFromTop = dssConfig.newOriginFromTop,
+          exitEdge = dssConfig.blockEncoding,
           blockLocalPool = dssConfig.blockLocalPool,
           checkerFallback = true,
           solverFactory = dssSolverFactory,
@@ -661,24 +675,57 @@ private fun decompositionOf(
       minShare = dssConfig.cutMinShare,
       sizeMeasure = dssConfig.cutSize,
       minBlockSize = dssConfig.cutMinBlockSize,
+      internalErrorEdges = dssConfig.internalErrorEdges,
+    )
+  val linear = LinearBlockDecomposition(internalErrorEdges = dssConfig.internalErrorEdges)
+  val count = dssConfig.mergeBlockCount
+  fun selfLoops(ports: Int) =
+    SelfLoopAbsorbingDecomposition(
+      targetBlockCount = count,
+      linearDecomposition = linear,
+      portBlockLimit = ports,
+    )
+  fun acyclic(ports: Int) =
+    AcyclicMergeDecomposition(
+      targetBlockCount = count,
+      linearDecomposition = linear,
+      portBlockLimit = ports,
     )
   return when (decomposition) {
-    DssDecomposition.LINEAR -> LinearBlockDecomposition()
-    DssDecomposition.MERGE -> MergeBlockDecomposition()
-    DssDecomposition.MERGE_ABSORB_SELF_LOOPS -> SelfLoopAbsorbingDecomposition()
-    DssDecomposition.MERGE_ACYCLIC -> AcyclicMergeDecomposition()
-    DssDecomposition.MERGE_ABSORB_SELF_LOOPS_PORTS ->
-      SelfLoopAbsorbingDecomposition(portBlockLimit = DEFAULT_PORT_BLOCK_LIMIT)
-    DssDecomposition.MERGE_ACYCLIC_PORTS ->
-      AcyclicMergeDecomposition(portBlockLimit = DEFAULT_PORT_BLOCK_LIMIT)
+    DssDecomposition.LINEAR -> linear
+    DssDecomposition.MERGE ->
+      MergeBlockDecomposition(targetBlockCount = count, linearDecomposition = linear)
+    DssDecomposition.MERGE_ABSORB_SELF_LOOPS -> selfLoops(NO_PORT_BLOCKS)
+    DssDecomposition.MERGE_ACYCLIC -> acyclic(NO_PORT_BLOCKS)
+    DssDecomposition.MERGE_ABSORB_SELF_LOOPS_PORTS -> selfLoops(DEFAULT_PORT_BLOCK_LIMIT)
+    DssDecomposition.MERGE_ACYCLIC_PORTS -> acyclic(DEFAULT_PORT_BLOCK_LIMIT)
     DssDecomposition.MIN_CUT -> minCut(CutLoopHandling.ALLOW)
     DssDecomposition.MIN_CUT_ABSORB_SELF_LOOPS -> minCut(CutLoopHandling.ABSORB_SELF_LOOPS)
-    DssDecomposition.MIN_CUT_ACYCLIC -> minCut(CutLoopHandling.FORBID)
+    DssDecomposition.MIN_CUT_ACYCLIC ->
+      if (dssConfig.cutPorts) SpinePortDecomposition(dssConfig.cutBlockCount)
+      else minCut(CutLoopHandling.FORBID)
     DssDecomposition.NONE -> SingleBlockDecomposition
   }
 }
 
 /** What cuts a block: the decomposition of the run, which for `NONE` cuts nothing, so another. */
+/** For `--dss-block-graph-file`: blocks with their ends, successors and edges, by location name. */
+private fun BlockGraph.toJson(): String {
+  fun str(s: String) = "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+  return blocks
+    .sortedBy { it.id }
+    .joinToString(",", "[", "]") { block ->
+      val edges =
+        block.edges.joinToString(",", "[", "]") {
+          "[${str(it.source.name)},${str(it.target.name)}]"
+        }
+      "{\"id\":${str(block.id)},\"initial\":${str(block.initialLocation.name)}," +
+        "\"final\":${str(block.finalLocation.name)}," +
+        "\"successors\":${block.successorIds.sorted().joinToString(",", "[", "]") { str(it) }}," +
+        "\"edges\":$edges}"
+    }
+}
+
 private fun cutStrategyOf(dssConfig: DssConfig): DssDecomposition =
   dssConfig.cutStrategy
     ?: dssConfig.decomposition.takeUnless { it == DssDecomposition.NONE }

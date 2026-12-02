@@ -499,6 +499,22 @@ fun tiedAuxVars(condition: Expr<BoolType>): Set<VarDecl<*>> {
 }
 
 /**
+ * For diagnostics: each group of auxiliary variables tied to program variables, and its conjuncts.
+ */
+fun describeTies(condition: Expr<BoolType>, maxChars: Int = 8000): String {
+  fun conjuncts(expr: Expr<BoolType>): List<Expr<BoolType>> =
+    if (expr is AndExpr) expr.ops.flatMap(::conjuncts) else listOf(expr)
+  return auxComponents(substituteAuxDefinitions(conjuncts(condition)))
+    .filter { (vars, _) -> vars.any { !DssAuxVars.isAux(it) } && vars.any(DssAuxVars::isAux) }
+    .joinToString(" ;; ", prefix = "tied: ") { (vars, exprs) ->
+      "aux ${vars.filter(DssAuxVars::isAux).map { "${it.name}:${it.type}" }} with " +
+        "${vars.filterNot(DssAuxVars::isAux).map { it.name }}: " +
+        exprs.joinToString(" && ") { "$it".take(1500) }
+    }
+    .take(maxChars)
+}
+
+/**
  * [condition] with [values] for some of its auxiliary variables. As they are existential, the
  * result implies [condition]: excluding it excludes a part of the states [condition] describes.
  */

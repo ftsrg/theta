@@ -54,7 +54,9 @@ enum class CutSizeMeasure {
  *
  * A cut whose smallest block has less than [minShare] of the summed block sizes (by [sizeMeasure])
  * is only taken when no cut reaches that share. A cut whose smallest block is still under
- * [minBlockSize] leaves the procedure a single block.
+ * [minBlockSize] leaves the procedure a single block. With [internalErrorEdges], every block takes
+ * the error-only part its locations lead into (see [LinearBlockDecomposition]), so failing checks
+ * on both sides of a cut neither forbid it nor end a block there.
  */
 class MinCutDecomposition(
   private val blockCount: Int = DEFAULT_CUT_BLOCK_COUNT,
@@ -63,6 +65,7 @@ class MinCutDecomposition(
   private val minShare: Double = 0.0,
   private val sizeMeasure: CutSizeMeasure = CutSizeMeasure.LOCATIONS,
   private val minBlockSize: Int = 0,
+  private val internalErrorEdges: Boolean = false,
 ) : DssBlockDecomposition {
 
   init {
@@ -107,7 +110,15 @@ class MinCutDecomposition(
   }
 
   private fun plainCut(procedure: XcfaProcedure): MinCut {
-    val search = CutSearch(procedure, acyclicOnly = false, searchBudget, minShare, sizeMeasure)
+    val search =
+      CutSearch(
+        procedure,
+        acyclicOnly = false,
+        searchBudget,
+        minShare,
+        sizeMeasure,
+        errorOnly(procedure),
+      )
     for (count in blockCount downTo 2) {
       val found = search.best(count - 1) ?: continue
       return MinCut(found, blockCount, found.graph, search.exhaustive)
@@ -122,9 +133,14 @@ class MinCutDecomposition(
 
   private fun loopHandledCut(procedure: XcfaProcedure): MinCut? {
     val acyclicOnly = loopHandling == CutLoopHandling.FORBID
-    val search = CutSearch(procedure, acyclicOnly, searchBudget, minShare, sizeMeasure)
+    val search =
+      CutSearch(procedure, acyclicOnly, searchBudget, minShare, sizeMeasure, errorOnly(procedure))
     for (count in blockCount downTo 2) {
-      val found = search.best(count - 1) ?: continue
+      // Past a few cuts the exhaustive search runs out of budget on large procedures
+      val found =
+        search.best(count - 1)
+          ?: (if (internalErrorEdges && acyclicOnly) search.spine(count - 1) else null)
+          ?: continue
       if (acyclicOnly) return MinCut(found, blockCount, found.graph, search.exhaustive)
       val collapsed = collapseCycles(found.graph, onlySelfLoops = true)
       return if (collapsed.blocks.size < 2) null
@@ -132,6 +148,9 @@ class MinCutDecomposition(
     }
     return null
   }
+
+  private fun errorOnly(procedure: XcfaProcedure): Set<XcfaLocation> =
+    if (internalErrorEdges) LinearBlockDecomposition.errorOnlyLocations(procedure) else emptySet()
 
   private fun notPossibleReason(procedure: XcfaProcedure): String =
     when (loopHandling) {
@@ -219,6 +238,8 @@ private class CutSearch(
   private val budget: Long,
   private val minShare: Double = 0.0,
   private val sizeMeasure: CutSizeMeasure = CutSizeMeasure.LOCATIONS,
+  /** Locations no cut may fall on, whose edges every block that reaches them shares. */
+  private val errorOnly: Set<XcfaLocation> = emptySet(),
 ) {
 
   private val reachableEdges: Set<XcfaEdge> = buildSet {
@@ -239,7 +260,7 @@ private class CutSearch(
     reachableEdges
       .map { it.target }
       .distinct()
-      .filter { it != procedure.initLoc && it.outgoingEdges.isNotEmpty() }
+      .filter { it != procedure.initLoc && it.outgoingEdges.isNotEmpty() && it !in errorOnly }
       .sortedWith(compareBy({ inDegree(it) }, { it.name }))
 
   private val costs = candidates.map(::inDegree)
@@ -299,6 +320,36 @@ private class CutSearch(
     return balanced ?: best
   }
 
+  /**
+   * A cut at [cuts] locations on the spine: those every path to the final location passes, outside
+   * every loop, spread evenly by their order. Each such location starts a block the earlier ones
+   * cannot reach again, so the block graph is a chain; null if the spine is too short.
+   */
+  fun spine(cuts: Int): CutCandidate? {
+    val target = procedure.finalLoc.orElse(null) ?: return null
+    fun successors(location: XcfaLocation) =
+      location.outgoingEdges.map { it.target }.filter { it !in errorOnly }
+    val order = reversePostorder(procedure.initLoc, ::successors)
+    val position = order.withIndex().associate { (index, location) -> location to index }
+    if (target !in position) return null
+    val idom = dominators(order, position, ::successors)
+    val inLoop = cyclicLocations(order, ::successors)
+    val chain =
+      generateSequence(idom[target]) { location -> idom[location]?.takeIf { it != location } }
+        .takeWhile { it != procedure.initLoc }
+        .filter { it !in inLoop && it.outgoingEdges.isNotEmpty() }
+        .toList()
+        .asReversed()
+    if (chain.size < cuts) return null
+    val picked = mutableListOf<XcfaLocation>()
+    for (i in 1..cuts) {
+      val goal = order.size * i / (cuts + 1)
+      picked +=
+        chain.filter { it !in picked }.minBy { kotlin.math.abs(position.getValue(it) - goal) }
+    }
+    return evaluate(picked.sortedBy(position::getValue))
+  }
+
   private fun isBetterBalanced(a: CutCandidate, b: CutCandidate): Boolean =
     compareValuesBy(a, b, { it.spread }, { it.deviation }) < 0
 
@@ -315,7 +366,7 @@ private class CutSearch(
       while (waitlist.isNotEmpty()) {
         for (edge in waitlist.removeFirst().outgoingEdges) {
           visits++
-          if (owner.putIfAbsent(edge, index) != null) return null
+          if (edge.target !in errorOnly && owner.putIfAbsent(edge, index) != null) return null
           edges += edge
           val target = edge.target
           locations += target
@@ -349,4 +400,74 @@ private class CutSearch(
       share = if (sizes.sum() == 0) 0.0 else sizes.min().toDouble() / sizes.sum(),
     )
   }
+}
+
+internal fun reversePostorder(
+  root: XcfaLocation,
+  successors: (XcfaLocation) -> List<XcfaLocation>,
+): List<XcfaLocation> {
+  val post = ArrayList<XcfaLocation>()
+  val seen = hashSetOf(root)
+  val stack = ArrayDeque(listOf(root to successors(root).iterator()))
+  while (stack.isNotEmpty()) {
+    val (location, next) = stack.last()
+    if (next.hasNext()) {
+      val successor = next.next()
+      if (seen.add(successor)) stack.addLast(successor to successors(successor).iterator())
+    } else {
+      post += location
+      stack.removeLast()
+    }
+  }
+  return post.asReversed()
+}
+
+/** Immediate dominators (Cooper, Harvey and Kennedy); the root is its own. */
+internal fun dominators(
+  order: List<XcfaLocation>,
+  position: Map<XcfaLocation, Int>,
+  successors: (XcfaLocation) -> List<XcfaLocation>,
+): Map<XcfaLocation, XcfaLocation> {
+  val predecessors = HashMap<XcfaLocation, MutableList<XcfaLocation>>()
+  for (location in order) {
+    for (successor in successors(location)) predecessors.getOrPut(successor, ::mutableListOf) +=
+      location
+  }
+  val idom = hashMapOf(order.first() to order.first())
+  fun intersect(a: XcfaLocation, b: XcfaLocation): XcfaLocation {
+    var x = a
+    var y = b
+    while (x != y) {
+      while (position.getValue(x) > position.getValue(y)) x = idom.getValue(x)
+      while (position.getValue(y) > position.getValue(x)) y = idom.getValue(y)
+    }
+    return x
+  }
+  var changed = true
+  while (changed) {
+    changed = false
+    for (location in order.drop(1)) {
+      val processed = predecessors[location].orEmpty().filter { it in idom }
+      if (processed.isEmpty()) continue
+      val dominator = processed.reduce(::intersect)
+      if (idom[location] != dominator) {
+        idom[location] = dominator
+        changed = true
+      }
+    }
+  }
+  return idom
+}
+
+/** The locations on a cycle. */
+internal fun cyclicLocations(
+  order: List<XcfaLocation>,
+  successors: (XcfaLocation) -> List<XcfaLocation>,
+): Set<XcfaLocation> {
+  val ids = order.withIndex().associate { (index, location) -> location to "$index" }
+  val graph =
+    order.associate { ids.getValue(it) to successors(it).mapNotNullTo(hashSetOf(), ids::get) }
+  return getSCCs(graph)
+    .filter { it.size > 1 || it.single() in graph.getValue(it.single()) }
+    .flatMapTo(hashSetOf()) { component -> component.map { order[it.toInt()] } }
 }

@@ -83,7 +83,9 @@ private constructor(
   ) {
 
   /**
-   * [blockEncoding]: one transition per block instead of per edge (see [BlockEncoding]).
+   * [blockEncoding]: one transition per block instead of per edge (see [BlockEncoding]); with
+   * [blockEncodingKeepsExits], the states at dead ends survive it too, and a trace lists every
+   * original edge of a block (a DSS block reads both).
    *
    * [quantifiedInvariants]: existentially quantify out-of-scope variables in invariants
    */
@@ -95,13 +97,14 @@ private constructor(
     initValues: Boolean = false,
     blockEncoding: Boolean = false,
     quantifiedInvariants: Boolean = false,
+    blockEncodingKeepsExits: Boolean = false,
   ) : this(
     model,
     property,
     parseContext,
     initValues,
     if (blockEncoding && property.verifiedProperty == ERROR_LOCATION && onlyLocalLabels(model))
-      BlockEncoding(parseContext)
+      BlockEncoding(parseContext, keepExits = blockEncodingKeepsExits)
     else null,
     quantifiedInvariants,
   )
@@ -274,11 +277,28 @@ private constructor(
   override fun traceToModelTrace(
     trace: Trace<ExplState, ExprAction>
   ): Trace<XcfaState<PtrState<ExplState>>, XcfaAction> {
-    return HintedTrace.of(
-      trace.states.map(this::valToState),
-      trace.states.drop(1).map(this::valToAction),
-      trace.states,
-    )
+    if (blocks?.keepExits != true) {
+      return HintedTrace.of(
+        trace.states.map(this::valToState),
+        trace.states.drop(1).map(this::valToAction),
+        trace.states,
+      )
+    }
+    // One action per original edge; the inner locations of a block get its post state
+    val procedure = model.initProcedures.first().first.name
+    val states = mutableListOf(valToState(trace.states.first()))
+    val actions = mutableListOf<XcfaAction>()
+    val hints = mutableListOf(trace.states.first())
+    for (valuation in trace.states.drop(1)) {
+      val edge = edges[valuation.toMap().entries.first { it.key.name == "__edge_" }.value.value]
+      val path = blocks.expandEdges(procedure, edge, valuation)
+      for (original in path) {
+        actions += XcfaAction(pid = 0, edge = original)
+        states += valToState(valuation, original.target)
+        hints += valuation
+      }
+    }
+    return HintedTrace.of(states, actions, hints)
   }
 
   /**
@@ -379,11 +399,11 @@ private constructor(
       else -> invariant
     }
 
-  fun valToState(valuation: Valuation): XcfaState<PtrState<ExplState>> {
+  fun valToState(valuation: Valuation, at: XcfaLocation? = null): XcfaState<PtrState<ExplState>> {
     val valMap = valuation.toMap()
     return XcfaState(
       model,
-      locations[(valMap[valMap.keys.first { it.name == "__loc_" }])!!.value],
+      at ?: locations[(valMap[valMap.keys.first { it.name == "__loc_" }])!!.value],
       PtrState(
         ExplState.of(
           ImmutableValuation.from(

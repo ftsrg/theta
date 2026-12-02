@@ -15,9 +15,11 @@
  */
 package hu.bme.mit.theta.xcfa.analysis.dss.analysis
 
+import hu.bme.mit.theta.core.model.Valuation
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.solver.Interpolant
+import hu.bme.mit.theta.solver.ItpMarker
 import hu.bme.mit.theta.solver.ItpPattern
 import hu.bme.mit.theta.solver.ItpSolver
 import hu.bme.mit.theta.solver.Solver
@@ -54,7 +56,7 @@ object DssDeadline {
 
   private class Deadline(val budgetMs: Long) {
     private val endNanos = System.nanoTime() + budgetMs * 1_000_000
-    private val running = mutableListOf<SolverBase>()
+    private val running = mutableListOf<Pair<SolverBase, InterruptGuard>>()
     private var ended = false
 
     val isOver: Boolean
@@ -64,18 +66,22 @@ object DssDeadline {
     @Synchronized
     fun end() {
       ended = true
-      running.forEach { it.interrupt() }
+      // Marked first, so that no call after the interrupt reaches the solver
+      running.forEach { (solver, guard) ->
+        guard.mark(budgetMs)
+        solver.interrupt()
+      }
     }
 
     @Synchronized
-    fun enter(solver: SolverBase) {
+    fun enter(solver: SolverBase, guard: InterruptGuard) {
       if (isOver) throw DssBudgetExceededException(budgetMs)
-      running.add(solver)
+      running.add(solver to guard)
     }
 
     @Synchronized
     fun leave(solver: SolverBase) {
-      running.remove(solver)
+      running.removeAll { it.first === solver }
     }
   }
 
@@ -111,9 +117,10 @@ object DssDeadline {
   /**
    * Runs [query] on [solver]; the watchdog interrupts [solver] if the deadline passes meanwhile.
    */
-  internal fun <T> query(solver: SolverBase, query: () -> T): T {
-    val deadline = current.get() ?: return query()
-    deadline.enter(solver)
+  internal fun <T> query(solver: SolverBase, guard: InterruptGuard, query: () -> T): T {
+    val deadline = current.get() ?: return guard.answer(query)
+    guard.answer {}
+    deadline.enter(solver, guard)
     try {
       return query()
     } catch (e: Exception) {
@@ -154,6 +161,28 @@ object DeadlineSolverManager : SolverManager() {
   override fun close() = Unit
 }
 
+/**
+ * Marked when the watchdog interrupts the solver: an interrupted native solver may not be used
+ * again (MathSAT crashes on a later pop). After it, state changes do nothing and queries throw, so
+ * the run unwinds to the next checker; only closing still reaches the solver.
+ */
+internal class InterruptGuard {
+  @Volatile private var budgetMs: Long? = null
+
+  fun mark(budget: Long) {
+    budgetMs = budget
+  }
+
+  fun skip(action: () -> Unit) {
+    if (budgetMs == null) action()
+  }
+
+  fun <T> answer(action: () -> T): T {
+    budgetMs?.let { throw DssBudgetExceededException(it) }
+    return action()
+  }
+}
+
 class DeadlineSolverFactory(private val inner: SolverFactory) : SolverFactory {
   override fun createSolver(): Solver = DeadlineSolver(inner.createSolver())
 
@@ -163,28 +192,89 @@ class DeadlineSolverFactory(private val inner: SolverFactory) : SolverFactory {
 }
 
 private class DeadlineSolver(private val inner: Solver) : Solver by inner {
-  override fun check(): SolverStatus = DssDeadline.query(inner) { inner.check() }
+  private val guard = InterruptGuard()
 
-  override fun simplify(expr: Expr<BoolType>): Expr<BoolType> = inner.simplify(expr)
+  override fun check(): SolverStatus = DssDeadline.query(inner, guard) { inner.check() }
+
+  override fun add(assertion: Expr<BoolType>) = guard.skip { inner.add(assertion) }
+
+  override fun add(assertions: Iterable<Expr<BoolType>>) = guard.skip { inner.add(assertions) }
+
+  override fun push() = guard.skip { inner.push() }
+
+  override fun pop(n: Int) = guard.skip { inner.pop(n) }
+
+  override fun reset() = guard.skip { inner.reset() }
+
+  override fun getStatus(): SolverStatus = guard.answer { inner.status }
+
+  override fun getModel(): Valuation = guard.answer { inner.model }
+
+  override fun getAssertions(): Collection<Expr<BoolType>> = guard.answer { inner.assertions }
+
+  override fun simplify(expr: Expr<BoolType>): Expr<BoolType> =
+    guard.answer { inner.simplify(expr) }
 
   override fun interrupt() = inner.interrupt()
 }
 
 private class DeadlineUCSolver(private val inner: UCSolver) : UCSolver by inner {
-  override fun check(): SolverStatus = DssDeadline.query(inner) { inner.check() }
+  private val guard = InterruptGuard()
 
-  override fun simplify(expr: Expr<BoolType>): Expr<BoolType> = inner.simplify(expr)
+  override fun check(): SolverStatus = DssDeadline.query(inner, guard) { inner.check() }
+
+  override fun track(assertion: Expr<BoolType>) = guard.skip { inner.track(assertion) }
+
+  override fun track(assertions: Iterable<Expr<BoolType>>) = guard.skip { inner.track(assertions) }
+
+  override fun push() = guard.skip { inner.push() }
+
+  override fun pop(n: Int) = guard.skip { inner.pop(n) }
+
+  override fun reset() = guard.skip { inner.reset() }
+
+  override fun getStatus(): SolverStatus = guard.answer { inner.status }
+
+  override fun getModel(): Valuation = guard.answer { inner.model }
+
+  override fun getUnsatCore(): Collection<Expr<BoolType>> = guard.answer { inner.unsatCore }
+
+  override fun getAssertions(): Collection<Expr<BoolType>> = guard.answer { inner.assertions }
+
+  override fun simplify(expr: Expr<BoolType>): Expr<BoolType> =
+    guard.answer { inner.simplify(expr) }
 
   override fun interrupt() = inner.interrupt()
 }
 
 private class DeadlineItpSolver(private val inner: ItpSolver) : ItpSolver by inner {
-  override fun check(): SolverStatus = DssDeadline.query(inner) { inner.check() }
+  private val guard = InterruptGuard()
+
+  override fun check(): SolverStatus = DssDeadline.query(inner, guard) { inner.check() }
 
   override fun getInterpolant(pattern: ItpPattern): Interpolant =
-    DssDeadline.query(inner) { inner.getInterpolant(pattern) }
+    DssDeadline.query(inner, guard) { inner.getInterpolant(pattern) }
 
-  override fun simplify(expr: Expr<BoolType>): Expr<BoolType> = inner.simplify(expr)
+  override fun add(marker: ItpMarker, assertion: Expr<BoolType>) =
+    guard.skip { inner.add(marker, assertion) }
+
+  override fun add(marker: ItpMarker, assertions: Iterable<Expr<BoolType>>) =
+    guard.skip { inner.add(marker, assertions) }
+
+  override fun push() = guard.skip { inner.push() }
+
+  override fun pop(n: Int) = guard.skip { inner.pop(n) }
+
+  override fun reset() = guard.skip { inner.reset() }
+
+  override fun getStatus(): SolverStatus = guard.answer { inner.status }
+
+  override fun getModel(): Valuation = guard.answer { inner.model }
+
+  override fun getAssertions(): Collection<Expr<BoolType>> = guard.answer { inner.assertions }
+
+  override fun simplify(expr: Expr<BoolType>): Expr<BoolType> =
+    guard.answer { inner.simplify(expr) }
 
   override fun interrupt() = inner.interrupt()
 }

@@ -22,10 +22,17 @@ import hu.bme.mit.theta.core.type.booltype.BoolExprs.And
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.Bool
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.Not
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.Or
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.solver.ItpSolver
+import hu.bme.mit.theta.solver.Solver
+import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverManager
 import hu.bme.mit.theta.solver.SolverStatus
+import hu.bme.mit.theta.solver.UCSolver
 import hu.bme.mit.theta.solver.UnknownSolverStatusException
+import hu.bme.mit.theta.solver.utils.WithPushPop
+import hu.bme.mit.theta.xcfa.analysis.dss.HangingSolver
 import hu.bme.mit.theta.xcfa.analysis.dss.HangingSolverFactory
 import hu.bme.mit.theta.xcfa.analysis.dss.ensureDefaultSolversRegistered
 import hu.bme.mit.theta.xcfa.cli.params.getDefaultPredCegarConfig
@@ -92,6 +99,65 @@ class DssBudgetTest {
         DssDeadline.within(50) { solver.check() }
       }
     assertTrue(e.cause is UnknownSolverStatusException) { "$e" }
+  }
+
+  /** As MathSAT: once interrupted, any later use but closing would crash it. */
+  private class FragileSolver(private val hanging: HangingSolver = HangingSolver()) :
+    Solver by hanging {
+    @Volatile var interrupted = false
+    @Volatile var usedAfterInterrupt = false
+    var closed = false
+
+    private fun use() {
+      if (interrupted) usedAfterInterrupt = true
+    }
+
+    override fun interrupt() {
+      interrupted = true
+      hanging.interrupt()
+    }
+
+    override fun add(assertion: Expr<BoolType>) = use()
+
+    override fun push() = use()
+
+    override fun pop(n: Int) = use()
+
+    override fun reset() = use()
+
+    override fun close() {
+      closed = true
+    }
+  }
+
+  @Test
+  fun `an interrupted solver is never used again, only closed`() {
+    val fragile = FragileSolver()
+    val factory =
+      object : SolverFactory {
+        override fun createSolver(): Solver = fragile
+
+        override fun createUCSolver(): UCSolver = error("not needed")
+
+        override fun createItpSolver(): ItpSolver = error("not needed")
+      }
+    val solver = DeadlineSolverFactory(factory).createSolver()
+    assertThrows(DssBudgetExceededException::class.java) {
+      DssDeadline.within(50) {
+        WithPushPop(solver).use {
+          solver.add(True())
+          solver.check()
+        }
+      }
+    }
+    // the next checker's queries end the run too, and its cleanup is harmless
+    assertThrows(DssBudgetExceededException::class.java) { solver.check() }
+    solver.push()
+    solver.pop()
+    solver.close()
+    assertTrue(fragile.interrupted)
+    assertFalse(fragile.usedAfterInterrupt)
+    assertTrue(fragile.closed)
   }
 
   @Test

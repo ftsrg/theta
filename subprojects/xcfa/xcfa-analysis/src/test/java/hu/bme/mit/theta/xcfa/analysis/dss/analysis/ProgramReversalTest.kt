@@ -193,6 +193,24 @@ class ProgramReversalTest {
   }
 
   @Test
+  fun `an inlined program is reversed through its initial procedure, without the uncalled ones`() {
+    val xcfa =
+      xcfa("inlined") {
+        val main =
+          procedure("main") {
+            "x" type Int()
+            (init to "a") { "x" assign "1" }
+            ("a" to err) { assume("(= x 1)") }
+          }
+        procedure("leftover") { (init to final) { nop() } }
+        main.start()
+      }
+    val reversal = reverseProgram(xcfa)
+    assertEquals("main", reversal.original.name)
+    assertEquals(1, reversal.xcfa.procedures.size)
+  }
+
+  @Test
   fun `a label without an exact reversal is rejected`() {
     val xcfa =
       xcfa("fence") {
