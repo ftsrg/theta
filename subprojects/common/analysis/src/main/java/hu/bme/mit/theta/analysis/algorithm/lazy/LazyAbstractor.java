@@ -69,8 +69,10 @@ public final class LazyAbstractor<SConcr extends State, SAbstr extends State, FS
                 waiting.addAll(incompleteNodes);
             }
         }
-        try (var ph = Instr.phase("argCexCheck")) {
-            ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+        if (ArgCexCheckHandler.instance.isEnabled()) {
+            try (var ph = Instr.phase("argCexCheck")) {
+                ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+            }
         }
         return new CheckMethod(arg, waiting, prec).run();
     }
@@ -116,8 +118,10 @@ public final class LazyAbstractor<SConcr extends State, SAbstr extends State, FS
                         return stop(AbstractorResult.unsafe());
                     }
                 }
-                try (var ph = Instr.phase("argCexCheck")) {
-                    ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+                if (ArgCexCheckHandler.instance.isEnabled()) {
+                    try (var ph = Instr.phase("argCexCheck")) {
+                        ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+                    }
                 }
             }
             return stop(AbstractorResult.safe());

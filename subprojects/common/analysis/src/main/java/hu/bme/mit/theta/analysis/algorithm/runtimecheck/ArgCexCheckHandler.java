@@ -27,6 +27,14 @@ public class ArgCexCheckHandler<S extends State, A extends Action> {
 	public static ArgCexCheckHandler instance = new ArgCexCheckHandler();
 	private AbstractArgStorage<S, A> abstractArgStorage;
 
+	/**
+	 * Whether the check is enabled. Callers build the {@link AbstractArg} snapshot (a copy of the whole
+	 * ARG) only if it is, since {@link #setCurrentArg} discards it otherwise.
+	 */
+	public boolean isEnabled() {
+		return abstractArgStorage != null;
+	}
+
 	public void setArgCexCheck(boolean shouldCheck, boolean multiseq) {
 		if (shouldCheck) {
 			if (multiseq) {

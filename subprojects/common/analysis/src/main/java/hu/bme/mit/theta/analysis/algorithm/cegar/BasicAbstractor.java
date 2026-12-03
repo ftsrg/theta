@@ -87,7 +87,9 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 		long startNodes = arg.getNodes().count();
 		long startIncompleteNodes = arg.getIncompleteNodes().count();
 
-		ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+		if (ArgCexCheckHandler.instance.isEnabled()) {
+			ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+		}
 		logger.write(Level.INFO, "|  |  Starting ARG: %d nodes, %d incomplete, %d unsafe%n", arg.getNodes().count(),
 				arg.getIncompleteNodes().count(), arg.getUnsafeNodes().count());
 		logger.write(Level.SUBSTEP, "|  |  Building ARG...");
@@ -110,7 +112,9 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 					waitlist.addAll(newNodes);
 				}
 
-				ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+				if (ArgCexCheckHandler.instance.isEnabled()) {
+					ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+				}
 				if (stopCriterion.canStop(arg, newNodes)) break;
 			}
 		}
