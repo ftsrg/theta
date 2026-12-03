@@ -89,8 +89,10 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 
 		long startNodes = arg.getNodes().count();
 		long startIncompleteNodes = arg.getIncompleteNodes().count();
-		try (var ph = Instr.phase("argCexCheck")) {
-			ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+		if (ArgCexCheckHandler.instance.isEnabled()) {
+			try (var ph = Instr.phase("argCexCheck")) {
+				ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+			}
 		}
 		logger.write(Level.INFO, "|  |  Starting ARG: %d nodes, %d incomplete, %d unsafe%n", arg.getNodes().count(),
 				arg.getIncompleteNodes().count(), arg.getUnsafeNodes().count());
@@ -119,8 +121,10 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 					}
 				}
 
-				try (var ph = Instr.phase("argCexCheck")) {
-					ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+				if (ArgCexCheckHandler.instance.isEnabled()) {
+					try (var ph = Instr.phase("argCexCheck")) {
+						ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+					}
 				}
 				final boolean stop;
 				try (var ph = Instr.phase("stopCheck")) {
