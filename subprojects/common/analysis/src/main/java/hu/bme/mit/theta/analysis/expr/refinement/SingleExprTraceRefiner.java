@@ -15,6 +15,7 @@
  */
 package hu.bme.mit.theta.analysis.expr.refinement;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.analysis.Prec;
 import hu.bme.mit.theta.analysis.Trace;
 import hu.bme.mit.theta.analysis.algorithm.ARG;
@@ -66,7 +67,10 @@ public final class SingleExprTraceRefiner<S extends ExprState, A extends ExprAct
 		checkNotNull(prec);
 		assert !arg.isSafe() : "ARG must be unsafe";
 
-		Optional<ArgTrace<S, A>> optionalNewCex = arg.getCexs().filter(cex -> ArgCexCheckHandler.instance.checkIfCounterexampleNew(cex)).findFirst();
+		final Optional<ArgTrace<S, A>> optionalNewCex;
+		try (var ph = Instr.phase("cexSelect")) {
+			optionalNewCex = arg.getCexs().filter(cex -> ArgCexCheckHandler.instance.checkIfCounterexampleNew(cex)).findFirst();
+		}
 		final ArgTrace<S, A> cexToConcretize;
 		switch (pruneStrategy) {
 			case LAZY:
@@ -74,12 +78,15 @@ public final class SingleExprTraceRefiner<S extends ExprState, A extends ExprAct
 					cexToConcretize = optionalNewCex.get();
 				} else {
 					logger.write(Level.SUBSTEP, "|  |  No new CEX, pruning whole ARG");
+					Instr.inc("refiner.noNewCex");
 					arg.pruneAll();
 					return RefinerResult.spurious(prec);
 				}
 				break;
 			case FULL:
-				ArgCexCheckHandler.instance.checkAndStop(arg, prec);
+				try (var ph = Instr.phase("argCexCheck")) {
+					ArgCexCheckHandler.instance.checkAndStop(arg, prec);
+				}
 				cexToConcretize = optionalNewCex.get();
 				break;
 			default:
@@ -91,7 +98,11 @@ public final class SingleExprTraceRefiner<S extends ExprState, A extends ExprAct
 		logger.write(Level.DETAIL, "|  |  Trace: %s%n", traceToConcretize);
 
 		logger.write(Level.SUBSTEP, "|  |  Checking trace...");
-		final ExprTraceStatus<R> cexStatus = exprTraceChecker.check(traceToConcretize);
+		Instr.max("cex.length.max", traceToConcretize.length());
+		final ExprTraceStatus<R> cexStatus;
+		try (var ph = Instr.phase("traceCheck")) {
+			cexStatus = exprTraceChecker.check(traceToConcretize);
+		}
 		logger.write(Level.SUBSTEP, "done, result: %s%n", cexStatus);
 
 		assert cexStatus.isFeasible() || cexStatus.isInfeasible() : "Unknown CEX status";
@@ -101,26 +112,31 @@ public final class SingleExprTraceRefiner<S extends ExprState, A extends ExprAct
 		} else {
 			final R refutation = cexStatus.asInfeasible().getRefutation();
 			logger.write(Level.DETAIL, "|  |  |  Refutation: %s%n", refutation);
-			final P refinedPrec = precRefiner.refine(prec, traceToConcretize, refutation);
+			final P refinedPrec;
+			try (var ph = Instr.phase("precRefine")) {
+				refinedPrec = precRefiner.refine(prec, traceToConcretize, refutation);
+			}
 			final int pruneIndex = refutation.getPruneIndex();
 			assert 0 <= pruneIndex : "Pruning index must be non-negative";
 			assert pruneIndex <= cexToConcretize.length() : "Pruning index larger than cex length";
 
 			ArgCexCheckHandler.instance.addCounterexample(cexToConcretize);
 
-			switch (pruneStrategy) {
-				case LAZY:
-					logger.write(Level.SUBSTEP, "|  |  Pruning from index %d...", pruneIndex);
-					final ArgNode<S, A> nodeToPrune = cexToConcretize.node(pruneIndex);
-					arg.prune(nodeToPrune);
+			try (var ph = Instr.phase("prune")) {
+				switch (pruneStrategy) {
+					case LAZY:
+						logger.write(Level.SUBSTEP, "|  |  Pruning from index %d...", pruneIndex);
+						final ArgNode<S, A> nodeToPrune = cexToConcretize.node(pruneIndex);
+						arg.prune(nodeToPrune);
 
-					break;
-				case FULL:
-					logger.write(Level.SUBSTEP, "|  |  Pruning whole ARG", pruneIndex);
-					arg.pruneAll();
-					break;
-				default:
-					throw new UnsupportedOperationException("Unsupported pruning strategy");
+						break;
+					case FULL:
+						logger.write(Level.SUBSTEP, "|  |  Pruning whole ARG", pruneIndex);
+						arg.pruneAll();
+						break;
+					default:
+						throw new UnsupportedOperationException("Unsupported pruning strategy");
+				}
 			}
 			logger.write(Level.SUBSTEP, "done%n");
 

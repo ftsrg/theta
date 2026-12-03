@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.analysis.algorithm.lazy.itp;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.analysis.Action;
 import hu.bme.mit.theta.analysis.InvTransFunc;
 import hu.bme.mit.theta.analysis.Lattice;
@@ -27,17 +28,33 @@ public final class BwItpStrategy<SConcr extends State, SAbstr extends ExprState,
 
     @Override
     public final SAbstr block(final ArgNode<S, A> node, final SItp B, final Collection<ArgNode<S, A>> uncoveredNodes){
+        try (var ph = Instr.phase("block")) {
+            return doBlock(node, B, uncoveredNodes);
+        }
+    }
 
+    private SAbstr doBlock(final ArgNode<S, A> node, final SItp B, final Collection<ArgNode<S, A>> uncoveredNodes){
+        Instr.inc("block.calls");
         final SAbstr abstrState = lens.get(node.getState()).getAbstrState();
-        if(interpolator.refutes(abstrState, B)){
+        final boolean refutes;
+        try (var ph = Instr.phase("refutes")) {
+            refutes = interpolator.refutes(abstrState, B);
+        }
+        if(refutes){
             return abstrState;
         }
 
         final SConcr concrState = lens.get(node.getState()).getConcrState();
-        final SAbstr interpolant = interpolator.interpolate(concretizer.concretize(concrState), B);
+        final SAbstr interpolant;
+        try (var ph = Instr.phase("interpolate")) {
+            interpolant = interpolator.interpolate(concretizer.concretize(concrState), B);
+        }
 
-        strengthen(node, interpolant);
-        maintainCoverage(node, interpolant, uncoveredNodes);
+        Instr.inc("block.strengthen");
+        try (var ph = Instr.phase("strengthen")) {
+            strengthen(node, interpolant);
+            maintainCoverage(node, interpolant, uncoveredNodes);
+        }
 
         if(node.getInEdge().isPresent()) {
             final ArgEdge<S, A> inEdge = node.getInEdge().get();
@@ -46,9 +63,12 @@ public final class BwItpStrategy<SConcr extends State, SAbstr extends ExprState,
 
             final Collection<SItp> badStates = interpolator.complement(interpolator.toItpDom(interpolant));
             for(final SItp badState : badStates){
-                final Collection<? extends SItp> preBadStates = invTransFunc.getPreStates(badState, action, prec);
+                final Collection<? extends SItp> preBadStates;
+                try (var ph = Instr.phase("pre")) {
+                    preBadStates = invTransFunc.getPreStates(badState, action, prec);
+                }
                 for(final SItp preBadState : preBadStates){
-                    block(parent, preBadState, uncoveredNodes);
+                    doBlock(parent, preBadState, uncoveredNodes);
                 }
             }
         }

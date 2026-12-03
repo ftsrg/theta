@@ -15,6 +15,7 @@
  */
 package hu.bme.mit.theta.xta.cli;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import java.io.*;
 
 import com.beust.jcommander.JCommander;
@@ -47,6 +48,7 @@ import hu.bme.mit.theta.common.visualization.writer.GraphvizWriter;
 import hu.bme.mit.theta.solver.z3.Z3SolverFactory;
 import hu.bme.mit.theta.xta.XtaSystem;
 import hu.bme.mit.theta.xta.analysis.XtaAction;
+import hu.bme.mit.theta.xta.analysis.combinedlazycegar.CombinedLazyCegarXtaCheckerConfig;
 import hu.bme.mit.theta.xta.analysis.combinedlazycegar.CombinedLazyCegarXtaCheckerConfigFactory;
 import hu.bme.mit.theta.xta.analysis.lazy.*;
 import hu.bme.mit.theta.xta.dsl.XtaDslManager;
@@ -137,6 +139,30 @@ public final class XtaCli {
 	@Parameter(names = "--property", description = "Property file (accepted for BenchExec compatibility and ignored; the property is the model's prop block)")
 	String propertyFile = null;
 
+	/// Instrumentation (see hu.bme.mit.theta.common.instr.Instr)
+
+	@Parameter(names = "--instr", arity = 1, description = "Fine-grained instrumentation: phase times, solver calls, formula sizes")
+	boolean instr = true;
+
+	@Parameter(names = "--instr-interval", description = "Seconds between periodic instrumentation snapshots (0: only at the end)")
+	double instrInterval = 10;
+
+	@Parameter(names = "--instr-formula-size", arity = 1, description = "Measure the expression DAG size of solver queries")
+	boolean instrFormulaSize = true;
+
+	@Parameter(names = "--instr-smt-text", arity = 1, description = "Measure the SMT-LIB text length of solver queries (expensive)")
+	boolean instrSmtText = false;
+
+	@Parameter(names = "--instr-dump-slow-ms", description = "Write solver queries taking at least this many ms as SMT-LIB files (negative: off)")
+	long instrDumpSlowMs = -1;
+
+	@Parameter(names = "--instr-dump-dir", description = "Directory for dumped solver queries")
+	String instrDumpDir = "instr-queries";
+
+	@Parameter(names = "--instr-dump-max", description = "Maximal number of dumped solver queries")
+	int instrDumpMax = 100;
+
+
 	public XtaCli(final String[] args) {
 		this.args = args;
 		this.writer = new BasicTableWriter(System.out, ",", "\"", "\"");
@@ -167,25 +193,51 @@ public final class XtaCli {
 			return;
 		}
 
+		startInstr();
 		try {
-			final XtaSystem system = loadModel();
+			final XtaSystem system;
+			try (var ph = Instr.phase("parse")) {
+				system = loadModel();
+			}
 			switch (algorithm) {
 				case LAZY -> runLazy(system);
 				case EXPERIMENTAL_COMBINED -> runCombined(system);
 			}
+			Instr.finish();
 		} catch (final Throwable ex) {
 			printError(ex);
+			Instr.finish("error");
 			System.exit(1);
 		}
 	}
 
+	private void startInstr() {
+		if (!instr) {
+			return;
+		}
+		final Instr.Config cfg = new Instr.Config();
+		cfg.intervalSec = instrInterval;
+		cfg.formulaSize = instrFormulaSize;
+		cfg.smtText = instrSmtText;
+		cfg.dumpSlowMs = instrDumpSlowMs;
+		cfg.dumpDir = instrDumpDir;
+		cfg.dumpMax = instrDumpMax;
+		Instr.start(cfg);
+	}
+
 	private void runLazy(final XtaSystem system) {
-		final LazyXtaAbstractorConfig<?, ?, ?> abstractor = LazyXtaAbstractorConfigFactory.create(
-			system, new DataStrategy2(concrDataDom, abstrDataDom, dataItpStrategy),
-			clockStrategy, searchStrategy, exprMeetStrategy
-		);
+		final LazyXtaAbstractorConfig<?, ?, ?> abstractor;
+		try (var ph = Instr.phase("build")) {
+			abstractor = LazyXtaAbstractorConfigFactory.create(
+				system, new DataStrategy2(concrDataDom, abstrDataDom, dataItpStrategy),
+				clockStrategy, searchStrategy, exprMeetStrategy
+			);
+		}
 		final long startNs = System.nanoTime();
-		final var result = abstractor.check();
+		final AbstractorResult result;
+		try (var ph = Instr.phase("check")) {
+			result = abstractor.check();
+		}
 		final long algorithmTimeMs = (System.nanoTime() - startNs) / 1_000_000;
 		resultPrinter(result.isSafe(), result.isUnsafe(), system);
 		printLazyMetrics(result, abstractor, algorithmTimeMs);
@@ -216,22 +268,29 @@ public final class XtaCli {
 			}
 		}
 
-		final var config = CombinedLazyCegarXtaCheckerConfigFactory
-			.create(system, NullLogger.getInstance(), Z3SolverFactory.getInstance())
-			.dataDomain(dataDomain)
-			.maxEnum(maxEnum)
-			.predSplit(predSplit)
-			.dataRefinement(dataRefinement)
-			.clockStrategy(clockStrategy)
-			.searchStragegy(searchStrategy)
-			.pruneStrategy(pruneStrategy)
-			.build();
+		final CombinedLazyCegarXtaCheckerConfig<?, ?, ?, ?, ?, ?> config;
+		try (var ph = Instr.phase("build")) {
+			config = CombinedLazyCegarXtaCheckerConfigFactory
+				.create(system, NullLogger.getInstance(), Z3SolverFactory.getInstance())
+				.dataDomain(dataDomain)
+				.maxEnum(maxEnum)
+				.predSplit(predSplit)
+				.dataRefinement(dataRefinement)
+				.clockStrategy(clockStrategy)
+				.searchStragegy(searchStrategy)
+				.pruneStrategy(pruneStrategy)
+				.build();
+		}
 		try {
-			final var result = config.check();
+			final SafetyResult<?, ?> result;
+			try (var ph = Instr.phase("check")) {
+				result = config.check();
+			}
 			resultPrinter(result.isSafe(), result.isUnsafe(), system);
 			printCombinedMetrics(result);
 		} catch (NotSolvableException ex) {
 			ex.printStackTrace();
+			Instr.finish("error");
 			System.exit(9);
 		}
 	}

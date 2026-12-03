@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.xta.analysis.combinedlazycegar;
 
+import hu.bme.mit.theta.analysis.instr.InstrAnalysis;
 import hu.bme.mit.theta.analysis.*;
 import hu.bme.mit.theta.analysis.algorithm.SearchStrategy;
 import hu.bme.mit.theta.analysis.algorithm.cegar.CegarChecker;
@@ -211,8 +212,8 @@ public class CombinedLazyCegarXtaCheckerConfigFactory {
 
     private Prod2Analysis createConcrAnalysis() {
         return Prod2Analysis.create(
-            createConcrDataAnalysis(),
-            createConcrClockAnalysis()
+            InstrAnalysis.create("data", createConcrDataAnalysis()),
+            InstrAnalysis.create("clock", createConcrClockAnalysis())
         );
     }
 
@@ -281,7 +282,7 @@ public class CombinedLazyCegarXtaCheckerConfigFactory {
         );
 
         final Lens lens = createConcrProd2Lens();
-        return new Prod2LazyStrategy<>(lens, dataLazyStrategy, clockLazyStrategy, projection);
+        return new Prod2LazyStrategy<>(lens, dataLazyStrategy, clockLazyStrategy, projection, "data", "clock");
     }
 
     private LazyStrategy createDataStrategy2() {

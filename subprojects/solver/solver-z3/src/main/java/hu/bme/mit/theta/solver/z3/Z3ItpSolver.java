@@ -16,6 +16,7 @@
 package hu.bme.mit.theta.solver.z3;
 
 import hu.bme.mit.theta.common.container.Containers;
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.core.model.Valuation;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
@@ -82,9 +83,11 @@ final class Z3ItpSolver implements ItpSolver, Solver {
 		checkNotNull(assertion);
 		checkArgument(markers.toCollection().contains(marker), "Marker not found in solver");
 		final Z3ItpMarker z3Marker = (Z3ItpMarker) marker;
-		final com.microsoft.z3.BoolExpr term = (com.microsoft.z3.BoolExpr) transformationManager.toTerm(assertion);
-		solver.add(assertion, term);
-		z3Marker.add(term);
+		try (var p = Instr.phase("z3.add")) {
+			final com.microsoft.z3.BoolExpr term = (com.microsoft.z3.BoolExpr) transformationManager.toTerm(assertion);
+			solver.add(assertion, term);
+			z3Marker.add(term);
+		}
 	}
 
 	@Override
@@ -93,6 +96,12 @@ final class Z3ItpSolver implements ItpSolver, Solver {
 		checkArgument(pattern instanceof Z3ItpPattern);
 		final Z3ItpPattern z3ItpPattern = (Z3ItpPattern) pattern;
 
+		try (var p = Instr.phase("z3.itp")) {
+			return computeInterpolant(z3ItpPattern);
+		}
+	}
+
+	private Interpolant computeInterpolant(final Z3ItpPattern z3ItpPattern) {
 		final com.microsoft.z3.Expr proof = z3Solver.getProof();
 		final com.microsoft.z3.Expr term = patternToTerm(z3ItpPattern.getRoot());
 		final com.microsoft.z3.Params params = z3Context.mkParams();

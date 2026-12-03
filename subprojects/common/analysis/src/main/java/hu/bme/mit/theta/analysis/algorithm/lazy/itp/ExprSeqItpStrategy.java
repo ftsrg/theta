@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.analysis.algorithm.lazy.itp;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import com.google.common.collect.Lists;
 import hu.bme.mit.theta.analysis.Action;
 import hu.bme.mit.theta.analysis.Lattice;
@@ -69,7 +70,14 @@ public final class ExprSeqItpStrategy<S extends State, A extends Action> extends
     }
 
     private void block(final ArgNode<S, A> node, final Expr<BoolType> badExpr, final Collection<ArgNode<S, A>> uncoveredNodes) {
-        try (WithPushPop wpp = new WithPushPop(solver)) {
+        try (var ph = Instr.phase("block")) {
+            doBlock(node, badExpr, uncoveredNodes);
+        }
+    }
+
+    private void doBlock(final ArgNode<S, A> node, final Expr<BoolType> badExpr, final Collection<ArgNode<S, A>> uncoveredNodes) {
+        Instr.inc("block.calls");
+        try (var ph = Instr.phase("refutes"); WithPushPop wpp = new WithPushPop(solver)) {
             final BasicExprState abstrState = lens.get(node.getState()).getAbstrState();
             solver.add(PathUtils.unfold(abstrState.toExpr(), 0));
             solver.add(PathUtils.unfold(badExpr, 0));
@@ -79,7 +87,19 @@ public final class ExprSeqItpStrategy<S extends State, A extends Action> extends
             }
         }
         final Trace<ExprState, ExprAction> trace = traceToBlock(node, badExpr);
-        final ExprTraceStatus<ItpRefutation> result = traceChecker.check(trace);
+        Instr.max("block.traceLength.max", trace.length());
+        final ExprTraceStatus<ItpRefutation> result;
+        try (var ph = Instr.phase("interpolate")) {
+            result = traceChecker.check(trace);
+        }
+        Instr.inc("block.strengthen");
+        try (var ph = Instr.phase("strengthen")) {
+            strengthenTrace(node, result, uncoveredNodes);
+        }
+    }
+
+    private void strengthenTrace(final ArgNode<S, A> node, final ExprTraceStatus<ItpRefutation> result,
+                                 final Collection<ArgNode<S, A>> uncoveredNodes) {
         assert result.isInfeasible();
         final ItpRefutation itpRefutation = result.asInfeasible().getRefutation();
 

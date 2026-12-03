@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.xta.analysis.lazy;
 
+import hu.bme.mit.theta.analysis.instr.InstrAnalysis;
 import hu.bme.mit.theta.analysis.*;
 import hu.bme.mit.theta.analysis.algorithm.SearchStrategy;
 import hu.bme.mit.theta.analysis.algorithm.cegar.Abstractor;
@@ -158,8 +159,8 @@ public final class LazyXtaAbstractorConfigFactory {
         }
 
         private Prod2Analysis<DConcr, CConcr, XtaAction, DPrec, CPrec> createConcrAnalysis() {
-            final Analysis<DConcr, XtaAction, DPrec> dataAnalysis = createConcrDataAnalysis();
-            final Analysis<CConcr, XtaAction, CPrec> clockAnalysis = createConcrClockAnalysis();
+            final Analysis<DConcr, XtaAction, DPrec> dataAnalysis = InstrAnalysis.create("data", createConcrDataAnalysis());
+            final Analysis<CConcr, XtaAction, CPrec> clockAnalysis = InstrAnalysis.create("clock", createConcrClockAnalysis());
             final Prod2Analysis<DConcr, CConcr, XtaAction, DPrec, CPrec>
                     prod2Analysis = Prod2Analysis.create(dataAnalysis, clockAnalysis);
             return prod2Analysis;
@@ -200,7 +201,7 @@ public final class LazyXtaAbstractorConfigFactory {
                     clockLazyStrategy.getProjection().apply(s));
             final Lens<LazyState<XtaState<Prod2State<DConcr, CConcr>>, XtaState<Prod2State<DAbstr, CAbstr>>>, Prod2State<DConcr, CConcr>>
                     lens = createConcrProd2Lens();
-            return new Prod2LazyStrategy<>(lens, dataLazyStrategy, clockLazyStrategy, projection);
+            return new Prod2LazyStrategy<>(lens, dataLazyStrategy, clockLazyStrategy, projection, "data", "clock");
         }
 
         private LazyStrategy createDataStrategy2(final XtaSystem system, final DataStrategy2 dataStrategy) {

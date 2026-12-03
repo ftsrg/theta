@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.xta.analysis.lazy;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.core.utils.Lens;
 import hu.bme.mit.theta.analysis.PartialOrd;
 import hu.bme.mit.theta.analysis.State;
@@ -66,20 +67,26 @@ public final class LuZoneStrategy2<S extends State> implements LazyStrategy<Zone
     public void cover(ArgNode<S, XtaAction> coveree, ArgNode<S, XtaAction> coverer, Collection<ArgNode<S, XtaAction>> uncoveredNodes) {
         final LuZoneState covererState = lens.get(coverer.getState());
         final BoundFunc boundFunc = covererState.getBoundFunc();
-        propagateBounds(coveree, boundFunc, uncoveredNodes);
+        try (var ph = Instr.phase("block")) {
+            propagateBounds(coveree, boundFunc, uncoveredNodes);
+        }
     }
 
     @Override
     public void disable(ArgNode<S, XtaAction> node, XtaAction action, S succState, Collection<ArgNode<S, XtaAction>> uncoveredNodes) {
         assert succState.isBottom();
         final BoundFunc preImage = XtaLuZoneUtils.pre(BoundFunc.top(), action);
-        propagateBounds(node, preImage, uncoveredNodes);
+        try (var ph = Instr.phase("block")) {
+            propagateBounds(node, preImage, uncoveredNodes);
+        }
     }
 
     private void propagateBounds(final ArgNode<S, XtaAction> node, final BoundFunc boundFunc, final Collection<ArgNode<S, XtaAction>> uncoveredNodes) {
         final LuZoneState oldState = lens.get(node.getState());
         final BoundFunc oldBoundFunc = oldState.getBoundFunc();
+        Instr.inc("block.calls");
         if (!boundFunc.isLeq(oldBoundFunc)) {
+            Instr.inc("block.strengthen");
 
             strengthen(node, boundFunc);
             maintainCoverage(node, boundFunc, uncoveredNodes);

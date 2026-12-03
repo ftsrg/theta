@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.analysis.algorithm.lazy;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.analysis.Action;
 import hu.bme.mit.theta.core.utils.Lens;
 import hu.bme.mit.theta.analysis.PartialOrd;
@@ -21,11 +22,24 @@ public final class Prod2LazyStrategy<SConcr1 extends State, SConcr2 extends Stat
     private final Function<S, ?> projection;
     private final InitAbstractor<Prod2State<SConcr1, SConcr2>, Prod2State<SAbstr1, SAbstr2>> initAbstractor;
     private final PartialOrd<Prod2State<SAbstr1, SAbstr2>> partialOrd;
+    // instrumentation phase names of the two components
+    private final String name1;
+    private final String name2;
 
     public Prod2LazyStrategy(final Lens<S, Prod2State<SConcr1, SConcr2>> lens,
                              final LazyStrategy<SConcr1, SAbstr1, S, A> strategy1,
                              final LazyStrategy<SConcr2, SAbstr2, S, A> strategy2,
                              final Function<S, ?> projection) {
+        this(lens, strategy1, strategy2, projection, "s1", "s2");
+    }
+
+    public Prod2LazyStrategy(final Lens<S, Prod2State<SConcr1, SConcr2>> lens,
+                             final LazyStrategy<SConcr1, SAbstr1, S, A> strategy1,
+                             final LazyStrategy<SConcr2, SAbstr2, S, A> strategy2,
+                             final Function<S, ?> projection,
+                             final String name1, final String name2) {
+        this.name1 = checkNotNull(name1);
+        this.name2 = checkNotNull(name2);
         this.lens = checkNotNull(lens);
         this.strategy1 = checkNotNull(strategy1);
         this.strategy2 = checkNotNull(strategy2);
@@ -53,22 +67,42 @@ public final class Prod2LazyStrategy<SConcr1 extends State, SConcr2 extends Stat
 
     @Override
     public boolean inconsistentState(Prod2State<SConcr1, SConcr2> state) {
-        return state.isBottom() ||
-                strategy1.inconsistentState(state.getState1()) || strategy2.inconsistentState(state.getState2());
+        if (state.isBottom()) {
+            return true;
+        }
+        try (var ph = Instr.phase(name1)) {
+            if (strategy1.inconsistentState(state.getState1())) {
+                return true;
+            }
+        }
+        try (var ph = Instr.phase(name2)) {
+            return strategy2.inconsistentState(state.getState2());
+        }
     }
 
     @Override
     public boolean mightCover(ArgNode<S, A> coveree, ArgNode<S, A> coverer) {
-        return strategy1.mightCover(coveree, coverer) && strategy2.mightCover(coveree, coverer);
+        try (var ph = Instr.phase(name1)) {
+            if (!strategy1.mightCover(coveree, coverer)) {
+                return false;
+            }
+        }
+        try (var ph = Instr.phase(name2)) {
+            return strategy2.mightCover(coveree, coverer);
+        }
     }
 
     @Override
     public void cover(ArgNode<S, A> coveree, ArgNode<S, A> coverer, Collection<ArgNode<S, A>> uncoveredNodes) {
         assert coveree.getCoveringNode().isPresent() && coveree.getCoveringNode().get().equals(coverer);
-        strategy1.cover(coveree, coverer, uncoveredNodes);
+        try (var ph = Instr.phase(name1)) {
+            strategy1.cover(coveree, coverer, uncoveredNodes);
+        }
         if (coveree.isCovered()){
             assert (!uncoveredNodes.contains(coveree));
-            strategy2.cover(coveree, coverer, uncoveredNodes);
+            try (var ph = Instr.phase(name2)) {
+                strategy2.cover(coveree, coverer, uncoveredNodes);
+            }
         }
     }
 
@@ -77,9 +111,13 @@ public final class Prod2LazyStrategy<SConcr1 extends State, SConcr2 extends Stat
         Prod2State<SConcr1, SConcr2> state = lens.get(succState);
         assert inconsistentState(state);
         if (state.isBottom1() || (!state.isBottom2() && strategy1.inconsistentState(state.getState1()))) {
-            strategy1.disable(node, action, succState, uncoveredNodes);
+            try (var ph = Instr.phase(name1)) {
+                strategy1.disable(node, action, succState, uncoveredNodes);
+            }
         } else if (strategy2.inconsistentState(state.getState2())) {
-            strategy2.disable(node, action, succState, uncoveredNodes);
+            try (var ph = Instr.phase(name2)) {
+                strategy2.disable(node, action, succState, uncoveredNodes);
+            }
         } else {
             throw new AssertionError();
         }

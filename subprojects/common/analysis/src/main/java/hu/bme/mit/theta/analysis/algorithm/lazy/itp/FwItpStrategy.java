@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.analysis.algorithm.lazy.itp;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.analysis.Action;
 import hu.bme.mit.theta.analysis.InvTransFunc;
 import hu.bme.mit.theta.analysis.Lattice;
@@ -37,9 +38,19 @@ public final class FwItpStrategy<SConcr extends State, SAbstr extends ExprState,
 
     @Override
     public final SAbstr block(final ArgNode<S, A> node, final SItp B, final Collection<ArgNode<S, A>> uncoveredNodes){
+        try (var ph = Instr.phase("block")) {
+            return doBlock(node, B, uncoveredNodes);
+        }
+    }
 
+    private SAbstr doBlock(final ArgNode<S, A> node, final SItp B, final Collection<ArgNode<S, A>> uncoveredNodes){
+        Instr.inc("block.calls");
         final SAbstr abstrState = lens.get(node.getState()).getAbstrState();
-        if(interpolator.refutes(abstrState, B)){
+        final boolean refutes;
+        try (var ph = Instr.phase("refutes")) {
+            refutes = interpolator.refutes(abstrState, B);
+        }
+        if(refutes){
             return abstrState;
         }
 
@@ -51,25 +62,34 @@ public final class FwItpStrategy<SConcr extends State, SAbstr extends ExprState,
             final ArgNode<S, A> parent = inEdge.getSource();
             interpolant = abstrLattice.top();
 
-            final Collection<? extends SItp> pre = invTransFunc.getPreStates(B, action, prec);
+            final Collection<? extends SItp> pre;
+            try (var ph = Instr.phase("pre")) {
+                pre = invTransFunc.getPreStates(B, action, prec);
+            }
             for (final SItp B_pre : pre) {
-
-                final SAbstr A_pre = block(parent, B_pre, uncoveredNodes);
-
-                final Collection<? extends SAbstr> post = transFunc.getSuccStates(A_pre, action, abstrPrec);
+                final SAbstr A_pre = doBlock(parent, B_pre, uncoveredNodes);
+                final Collection<? extends SAbstr> post;
+                try (var ph = Instr.phase("abstrPost")) {
+                    post = transFunc.getSuccStates(A_pre, action, abstrPrec);
+                }
                 assert post.size() == 1;
                 final SAbstr A = post.iterator().next();
-
-                final SAbstr i = interpolator.interpolate(A, B);
-                interpolant = abstrLattice.meet(i, interpolant);
+                try (var ph = Instr.phase("interpolate")) {
+                    final SAbstr i = interpolator.interpolate(A, B);
+                    interpolant = abstrLattice.meet(i, interpolant);
+                }
             }
         } else {
             final SAbstr A = concretizer.concretize(lens.get(node.getState()).getConcrState());
-            interpolant = interpolator.interpolate(A, B);
+            try (var ph = Instr.phase("interpolate")) {
+                interpolant = interpolator.interpolate(A, B);
+            }
         }
-
-        strengthen(node, interpolant);
-        maintainCoverage(node, interpolant, uncoveredNodes);
+        Instr.inc("block.strengthen");
+        try (var ph = Instr.phase("strengthen")) {
+            strengthen(node, interpolant);
+            maintainCoverage(node, interpolant, uncoveredNodes);
+        }
 
         return interpolant;
     }

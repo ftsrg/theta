@@ -14,6 +14,8 @@ import hu.bme.mit.theta.analysis.reachedset.Partition;
 import hu.bme.mit.theta.analysis.waitlist.Waitlist;
 import hu.bme.mit.theta.core.utils.Lens;
 
+import hu.bme.mit.theta.common.instr.Instr;
+
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.function.Predicate;
@@ -53,19 +55,23 @@ public final class LazyAbstractor<SConcr extends State, SAbstr extends State, FS
     @Override
     public AbstractorResult check(ARG<LazyState<FSConcr, FSAbstr>, A> arg, P prec) {
         Waitlist<ArgNode<LazyState<FSConcr, FSAbstr>, A>> waiting = searchStrategy.createWaitlist();
-        if (arg.getNodes().findAny().isEmpty()) {
-            final Collection<? extends LazyState<FSConcr, FSAbstr>>
-                    initStates = analysis.getInitFunc().getInitStates(prec);
-            for (final LazyState<FSConcr, FSAbstr> initState : initStates) {
-                final boolean target = isTarget.test(initState.getConcrState());
-                arg.createInitNode(initState, target);
+        try (var ph = Instr.phase("init")) {
+            if (arg.getNodes().findAny().isEmpty()) {
+                final Collection<? extends LazyState<FSConcr, FSAbstr>>
+                        initStates = analysis.getInitFunc().getInitStates(prec);
+                for (final LazyState<FSConcr, FSAbstr> initState : initStates) {
+                    final boolean target = isTarget.test(initState.getConcrState());
+                    arg.createInitNode(initState, target);
+                }
+                waiting.addAll(arg.getInitNodes());
+            } else {
+                Stream<ArgNode<LazyState<FSConcr, FSAbstr>, A>> incompleteNodes = arg.getIncompleteNodes();
+                waiting.addAll(incompleteNodes);
             }
-            waiting.addAll(arg.getInitNodes());
-        } else {
-            Stream<ArgNode<LazyState<FSConcr, FSAbstr>, A>> incompleteNodes = arg.getIncompleteNodes();
-            waiting.addAll(incompleteNodes);
         }
-        ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+        try (var ph = Instr.phase("argCexCheck")) {
+            ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+        }
         return new CheckMethod(arg, waiting, prec).run();
     }
 
@@ -96,15 +102,23 @@ public final class LazyAbstractor<SConcr extends State, SAbstr extends State, FS
             while (!waiting.isEmpty()) {
                 final ArgNode<LazyState<FSConcr, FSAbstr>, A> v = waiting.remove();
                 assert v.isFeasible();
+                Instr.max("waitlist.max", waiting.size() + 1);
 
-                close(v, stats);
+                try (var ph = Instr.phase("close")) {
+                    close(v, stats);
+                }
                 if (!v.isCovered()) {
-                    AbstractorResult result = expand(v, arg, stats);
+                    final AbstractorResult result;
+                    try (var ph = Instr.phase("expand")) {
+                        result = expand(v, arg, stats);
+                    }
                     if (result.isUnsafe()) {
                         return stop(AbstractorResult.unsafe());
                     }
                 }
-                ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+                try (var ph = Instr.phase("argCexCheck")) {
+                    ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<>(arg, prec));
+                }
             }
             return stop(AbstractorResult.safe());
         }
@@ -124,18 +138,28 @@ public final class LazyAbstractor<SConcr extends State, SAbstr extends State, FS
             for (final ArgNode<LazyState<FSConcr, FSAbstr>, A> coverer : candidates) {
 
                 stats.checkCoverage();
-                if (lazyStrategy.mightCover(coveree, coverer)) {
+                Instr.inc("close.candidates");
+                final boolean mightCover;
+                try (var ph = Instr.phase("mightCover")) {
+                    mightCover = lazyStrategy.mightCover(coveree, coverer);
+                }
+                if (mightCover) {
 
                     stats.attemptCoverage();
+                    Instr.inc("cover.attempts");
 
                     coveree.setCoveringNode(coverer);
                     final Collection<ArgNode<LazyState<FSConcr, FSAbstr>, A>>
                             uncoveredNodes = new ArrayList<>();
-                    lazyStrategy.cover(coveree, coverer, uncoveredNodes);
+                    try (var ph = Instr.phase("cover")) {
+                        lazyStrategy.cover(coveree, coverer, uncoveredNodes);
+                    }
+                    Instr.add("uncovered", uncoveredNodes.size());
                     waiting.addAll(uncoveredNodes.stream().filter(n -> !n.equals(coveree)));
 
                     if (coveree.isCovered()) {
                         stats.successfulCoverage();
+                        Instr.inc("cover.success");
                         stats.stopClosing();
                         return;
                     }
@@ -151,17 +175,33 @@ public final class LazyAbstractor<SConcr extends State, SAbstr extends State, FS
             stats.startExpanding();
             final LazyState<FSConcr, FSAbstr> state = node.getState();
 
-            for (final A action : lts.getEnabledActionsFor(state.getConcrState())) {
-                final Collection<? extends LazyState<FSConcr, FSAbstr>>
-                        succStates = analysis.getTransFunc().getSuccStates(state, action, prec);
+            final Collection<? extends A> actions;
+            try (var ph = Instr.phase("enabledActions")) {
+                actions = lts.getEnabledActionsFor(state.getConcrState());
+            }
+            Instr.inc("nodes.expanded");
+            for (final A action : actions) {
+                Instr.inc("actions");
+                final Collection<? extends LazyState<FSConcr, FSAbstr>> succStates;
+                try (var ph = Instr.phase("post")) {
+                    succStates = analysis.getTransFunc().getSuccStates(state, action, prec);
+                }
 
                 for (final LazyState<FSConcr, FSAbstr> succState : succStates) {
                     if (node.getSuccNodes().noneMatch(n -> n.getInEdge().get().getAction().equals(action)
                             && n.getState().equals(succState))) {
-                        if (lazyStrategy.inconsistentState(concrStateLens.get(succState))) {
+                        final boolean inconsistent;
+                        try (var ph = Instr.phase("inconsistent")) {
+                            inconsistent = lazyStrategy.inconsistentState(concrStateLens.get(succState));
+                        }
+                        if (inconsistent) {
                             final Collection<ArgNode<LazyState<FSConcr, FSAbstr>, A>>
                                     uncoveredNodes = new ArrayList<>();
-                            lazyStrategy.disable(node, action, succState, uncoveredNodes);
+                            Instr.inc("disable.calls");
+                            try (var ph = Instr.phase("disable")) {
+                                lazyStrategy.disable(node, action, succState, uncoveredNodes);
+                            }
+                            Instr.add("uncovered", uncoveredNodes.size());
                             waiting.addAll(uncoveredNodes);
                         } else {
                             final boolean target = isTarget.test(succState.getConcrState());

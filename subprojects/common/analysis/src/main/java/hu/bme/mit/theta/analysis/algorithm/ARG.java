@@ -122,6 +122,7 @@ public final class ARG<S extends State, A extends Action> {
 	private ArgNode<S, A> createNode(final S state, final int depth, final boolean target) {
 		final ArgNode<S, A> node = new ArgNode<>(this, state, nextId, depth, target);
 		nextId = nextId + 1;
+		hu.bme.mit.theta.common.instr.Instr.inc("arg.nodes.created");
 		return node;
 	}
 
