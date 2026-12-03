@@ -41,6 +41,7 @@ import hu.bme.mit.theta.xcfa.passes.loops.UnrollPass
 import hu.bme.mit.theta.xcfa.passes.memory.AllocaFunctionPass
 import hu.bme.mit.theta.xcfa.passes.memory.ByteMemoryPass
 import hu.bme.mit.theta.xcfa.passes.memory.CallocFunctionPass
+import hu.bme.mit.theta.xcfa.passes.memory.CellBoundCheckPass
 import hu.bme.mit.theta.xcfa.passes.memory.FlatMemoryPass
 import hu.bme.mit.theta.xcfa.passes.memory.MallocFunctionPass
 import hu.bme.mit.theta.xcfa.passes.memory.NarrowCellRangePass
@@ -170,6 +171,8 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
       UnrollPass(specificRecursionUnrollLimit = -1),
       EmptyEdgeRemovalPass(),
       SimplifyExprsPass(parseContext, property), // after unroll to simplify with fewer loops
+      // after inlining and simplification, which give the allocation sizes their values
+      CellBoundCheckPass(),
       UnusedLocRemovalPass(),
       RemoveDeadEnds(
         parseContext,

@@ -181,6 +181,7 @@ internal fun inlineCallSite(
     }
     if (original in builder.overApproximationScratchVars)
       builder.overApproximationScratchVars += copy
+    if (original in builder.cellBoundChecks) builder.cellBoundChecks += copy
   }
   val calleeParams = callee.params.map { (v, dir) -> (frame[v] ?: v) to dir }
 

@@ -52,6 +52,12 @@ constructor(var name: String, private val vars: MutableSet<XcfaGlobalVar> = Link
    */
   val overApproximationScratchVars: MutableSet<VarDecl<*>> = LinkedHashSet()
 
+  /**
+   * Flags assigned whether a block of a multi-cell struct holds whole elements only, see
+   * [hu.bme.mit.theta.xcfa.utils.cellBoundCheck].
+   */
+  val cellBoundChecks: MutableSet<VarDecl<*>> = LinkedHashSet()
+
   /** For a stubbed `*printf` call: its return variable, and the variable that holds its format. */
   val formatArguments: MutableMap<VarDecl<*>, VarDecl<*>> = LinkedHashMap()
 
@@ -165,6 +171,10 @@ constructor(
   /** [XcfaBuilder.overApproximationScratchVars] of the parent; a throwaway set when detached. */
   val overApproximationScratchVars: MutableSet<VarDecl<*>>
     get() = if (this::parent.isInitialized) parent.overApproximationScratchVars else LinkedHashSet()
+
+  /** [XcfaBuilder.cellBoundChecks] of the parent; a throwaway set when detached. */
+  val cellBoundChecks: MutableSet<VarDecl<*>>
+    get() = if (this::parent.isInitialized) parent.cellBoundChecks else LinkedHashSet()
 
   private lateinit var optimized: XcfaProcedureBuilder
   private lateinit var partlyOptimized: XcfaProcedureBuilder
