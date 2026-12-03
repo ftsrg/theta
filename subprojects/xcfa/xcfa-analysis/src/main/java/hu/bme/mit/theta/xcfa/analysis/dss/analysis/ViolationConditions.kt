@@ -186,11 +186,13 @@ enum class DssPreconditionHandling {
    * does not imply its sender's stored one. A new one from a predecessor outside the block's loop
    * forgets the loop predecessors' (`BlockNode.getLoopPredecessorIds`: those in the block's
    * strongly connected component); one that is top from a loop predecessor is forgotten. Runs start
-   * from the stored postconditions only, or from top if there is none. A new precondition reruns
-   * the block under each kept violation condition only, and what those runs find is sent only once
-   * every loop predecessor is sound: it repeated its postcondition or reported its exit
-   * unreachable. A run under a condition sends its postcondition only if no start state reaches an
-   * error, and the initial run from top sends one from every block, not only the root. Needs
+   * from the stored postconditions only once they are complete (every predecessor has sent, every
+   * loop predecessor is sound: it repeated its postcondition or reported its exit unreachable),
+   * from top otherwise; unlike CPAchecker, which drops what it finds then, as a refutation from
+   * incomplete states would make SAFE unsound. A new complete precondition reruns the block under
+   * each received violation condition, and so does losing completeness after a run from stored
+   * ones. A run under a condition sends its postcondition only if no start state reaches an error,
+   * and the initial run from top sends one from every block, not only the root. Needs
    * [DssViolationStorage.ORIGIN].
    */
   CPACHECKER,
