@@ -16,12 +16,20 @@ import hu.bme.mit.theta.core.utils.indexings.VarIndexing;
 import hu.bme.mit.theta.solver.Solver;
 import hu.bme.mit.theta.solver.utils.WithPushPop;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import static com.google.common.base.Preconditions.checkNotNull;
 
 public final class IndexedExprConcretizer implements Concretizer<IndexedExprState, BasicExprState> {
 
     private final Solver solver;
     private final PartialOrd<ExprState> partialOrd;
+
+    // One constant per (variable, index), reused across calls. A new ConstDecl per occurrence made
+    // repeated occurrences of the same variable version unrelated constants, and, since Decl hashes
+    // by name but compares by identity, made every lookup in the solver's symbol table slower.
+    private final Map<VarDecl<?>, Map<Integer, ConstDecl<?>>> constCache = new HashMap<>();
 
     private IndexedExprConcretizer(final Solver solver) {
         this.solver = checkNotNull(solver);
@@ -52,8 +60,10 @@ public final class IndexedExprConcretizer implements Concretizer<IndexedExprStat
                 if (index == highestIndex) {
                     return Exprs.Ref(varDecl);
                 } else {
-                    final String constName = varDecl.getName() + "_const_" + index;
-                    final ConstDecl<T> constDecl = Decls.Const(constName, varDecl.getType());
+                    @SuppressWarnings("unchecked")
+                    final ConstDecl<T> constDecl = (ConstDecl<T>) constCache
+                            .computeIfAbsent(varDecl, v -> new HashMap<>())
+                            .computeIfAbsent(index, i -> Decls.Const(varDecl.getName() + "_const_" + i, varDecl.getType()));
                     return Exprs.Ref(constDecl);
                 }
             }
