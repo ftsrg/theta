@@ -90,6 +90,9 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
     private final LinkedList<Tuple2<ParserRuleContext, Optional<CCompound>>>
             currentStatementContext = new LinkedList<>();
 
+    /** The identifiers visible where each statement of {@link #currentStatementContext} starts. */
+    private final LinkedList<VariableScope> scopeAtStatementStart = new LinkedList<>();
+
     public void clear() {
         variables.clear();
         lifetimes.clear();
@@ -99,6 +102,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         staticLocals.clear();
         initializedGlobals.clear();
         currentStatementContext.clear();
+        scopeAtStatementStart.clear();
         fileScopeNames.clear();
         functionNameCounts.clear();
     }
@@ -267,6 +271,10 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
     private void pushScope(Tuple2<String, Map<String, VarDecl<?>>> scope) {
         variables.push(scope);
         lifetimes.push(new LifetimeScope());
+    }
+
+    private VariableScope currentScope() {
+        return new VariableScope(variables.stream().map(Tuple2::get2).toList());
     }
 
     private void popScope() {
@@ -855,6 +863,9 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         statement.setOffsetEnd(offsetEnd);
         statement.setSourceText(textWithWS(ctx));
         statement.setCtx(ctx);
+        if (!scopeAtStatementStart.isEmpty()) {
+            statement.setScope(scopeAtStatementStart.peek());
+        }
     }
 
     /**
@@ -1051,7 +1062,9 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         if (ownScope) pushScope(Tuple2.of("anonymous" + anonCnt++, new LinkedHashMap<>()));
         for (CParser.BlockItemContext blockItemContext : ctx.blockItem()) {
             currentStatementContext.push(Tuple2.of(blockItemContext, Optional.of(compound)));
+            scopeAtStatementStart.push(currentScope());
             compound.addCStatement(inFullExpression(null, () -> blockItemContext.accept(this)));
+            scopeAtStatementStart.pop();
             currentStatementContext.pop();
         }
         if (ownScope) {
@@ -1253,6 +1266,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         CStatement init =
                 inFullExpression(forCondition.forInit(), () -> forCondition.forInit().accept(this));
         final Map<String, VarDecl<?>> variablesAtGuard = variablesInScope();
+        final VariableScope scopeAtGuard = currentScope();
         CStatement test =
                 inFullExpression(forCondition.forTest(), () -> forCondition.forTest().accept(this));
         if (test == null) {
@@ -1282,6 +1296,8 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         CFor cFor = new CFor(body, init, test, incr, parseContext);
         cFor.setVariablesAtGuard(variablesAtGuard);
         recordMetadata(ctx, cFor);
+        // the loop's location is where its invariants hold, which already sees the init clause
+        cFor.setScope(scopeAtGuard);
         final CStatement released = withScopeReleases(cFor);
         popScope();
         return released;
@@ -1329,6 +1345,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
     @Override
     public CStatement visitStatement(CParser.StatementContext ctx) {
         currentStatementContext.push(Tuple2.of(ctx, Optional.empty()));
+        scopeAtStatementStart.push(currentScope());
         // Every other alternative of `statement` starts with a sub-rule; only the inline-assembly
         // one starts with a keyword token, and its children would visit to null.
         final var ret =
@@ -1338,6 +1355,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
                                 isInlineAssembly(ctx)
                                         ? inlineAssembly(ctx)
                                         : ctx.children.get(0).accept(this));
+        scopeAtStatementStart.pop();
         currentStatementContext.pop();
         return ret;
     }
