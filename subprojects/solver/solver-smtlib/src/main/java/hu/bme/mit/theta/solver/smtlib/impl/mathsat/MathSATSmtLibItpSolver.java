@@ -1,6 +1,7 @@
 package hu.bme.mit.theta.solver.smtlib.impl.mathsat;
 
 import hu.bme.mit.theta.core.decl.ConstDecl;
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.booltype.BoolExprs;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
@@ -68,6 +69,12 @@ public class MathSATSmtLibItpSolver extends SmtLibItpSolver<MathSATSmtLibItpMark
 
     @Override
     public Interpolant getInterpolant(final ItpPattern pattern) {
+        try (var p = Instr.phase("z3.itp")) {
+            return getInterpolantInstr(pattern);
+        }
+    }
+
+    private Interpolant getInterpolantInstr(final ItpPattern pattern) {
         checkState(getStatus() == SolverStatus.UNSAT, "Cannot get interpolant if status is not UNSAT.");
         checkArgument(pattern instanceof SmtLibItpPattern);
         @SuppressWarnings("unchecked")
