@@ -24,8 +24,15 @@ public class ClockPredInitFunc implements InitFunc<ZoneState, ClockPredPrec> {
     public Collection<ZoneState> getInitStates(ClockPredPrec prec)
     {
         checkNotNull(prec);
-        Collection<ZoneState> initstates = Collections.singleton(ZoneState.of(initdbm));
-        initstates.stream().forEach(zoneState -> zoneState.clockPredicate(prec));
-        return initstates;
+        // Copy: clockPredicate mutates the DBM in place, and initdbm is shared with the zone trace
+        // checker (XtaConfigBuilder_ClockPred passes the same instance to both).
+        final ZoneState initState = ZoneState.of(DBM.copyOf(initdbm));
+        // Only abstract with clock predicates when enabled, as in ClockPredTransFunc. With an empty
+        // predicate map, clockPredicate (DBM.setIfGreater) frees every bound, i.e., it turned the
+        // initial zone (all clocks equal, >= 0) into the unconstrained zone.
+        if (prec.getShouldApplyPredicates()) {
+            initState.clockPredicate(prec);
+        }
+        return Collections.singleton(initState);
     }
 }
