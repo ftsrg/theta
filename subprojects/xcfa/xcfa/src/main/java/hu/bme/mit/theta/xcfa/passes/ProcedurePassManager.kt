@@ -81,6 +81,9 @@ open class ProcedurePassManager(val passes: List<List<ProcedurePass>>) {
     ProcedurePassManager(this.passes + listOf(passes))
 }
 
+private fun overflowBeforeWitness(property: XcfaProperty): Boolean =
+  property.witness != null && !property.isTerminationWitnessValidation
+
 class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningLogger: Logger) :
   ProcedurePassManager(
     listOf(
@@ -196,6 +199,10 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
       EliminateSelfLoops(),
       HavocPromotionAndRange(parseContext),
     ),
+    // A witness also applies to the overflow checks, and the overflow pass must not remove the
+    // error edges of correctness invariants. A termination witness still sees the program first.
+    if (overflowBeforeWitness(property)) listOf(OverflowDetectionPass(property, parseContext))
+    else emptyList(),
     property.witness?.let {
       listOf( // witness
         NormalizePass(), // needed after lbe, TODO
@@ -208,7 +215,8 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
         SimplifyExprsPass(parseContext, property),
       )
     } ?: emptyList(),
-    listOf(OverflowDetectionPass(property, parseContext)),
+    if (overflowBeforeWitness(property)) emptyList()
+    else listOf(OverflowDetectionPass(property, parseContext)),
     // last of the passes consuming specific calls: everything left is havoced here
     listOf(UnresolvedInvokeToHavocPass(parseContext, uniqueWarningLogger)),
     listOf(AmbiguousMutexPass(parseContext)),
