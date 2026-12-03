@@ -723,19 +723,15 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
             Pair(label.choiceType, label.stmt as AssumeStmt)
           }
 
-        when (wp.constraint?.value) {
-          "true" -> {
-            guardAssume.first { it.first == ChoiceType.MAIN_PATH }.second.cond
+        val choice =
+          when (wp.constraint?.value) {
+            "true" -> ChoiceType.MAIN_PATH
+            "false" -> ChoiceType.ALTERNATIVE_PATH
+            else -> error("Unknown value for branching: ${wp.constraint?.value}")
           }
-
-          "false" -> {
-            guardAssume.first { it.first == ChoiceType.ALTERNATIVE_PATH }.second.cond
-          }
-
-          else -> {
-            error("Unknown value for branching: ${wp.constraint?.value}")
-          }
-        }
+        // a branch removed as statically infeasible has no decision left to constrain
+        guardAssume.firstOrNull { it.first == choice }?.second?.cond
+          ?: error("No ${wp.constraint?.value} branch of the branching at line ${loc.line}")
       }
 
       WaypointType.FUNCTION_ENTER,
