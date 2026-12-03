@@ -28,6 +28,23 @@ public class Z3SmtLibSolverInstaller extends SmtLibSolverInstaller.Default {
         super(logger);
 
         versions = new ArrayList<>();
+        // Linux asset names of the newer releases; other platforms are not listed for these versions.
+        versions.add(SemVer.VersionDecoder.create(SemVer.of("4.15.0"))
+            .addString(LINUX, X64, "x64-glibc-2.39")
+            .build()
+        );
+        versions.add(SemVer.VersionDecoder.create(SemVer.of("4.13.2"))
+            .addString(LINUX, X64, "x64-glibc-2.35")
+            .build()
+        );
+        versions.add(SemVer.VersionDecoder.create(SemVer.of("4.12.2"))
+            .addString(LINUX, X64, "x64-glibc-2.31")
+            .build()
+        );
+        versions.add(SemVer.VersionDecoder.create(SemVer.of("4.12.0"))
+            .addString(LINUX, X64, "x64-glibc-2.35")
+            .build()
+        );
         versions.add(SemVer.VersionDecoder.create(SemVer.of("4.8.12"))
             .addString(LINUX, X64, "x64-glibc-2.31")
             .addString(WINDOWS, X64, "x64-win")
@@ -142,12 +159,24 @@ public class Z3SmtLibSolverInstaller extends SmtLibSolverInstaller.Default {
     @Override
     public SolverFactory getSolverFactory(final Path installDir, final String version, final Path solverPath, final String[] solverArgs) throws SmtLibSolverInstallerException {
         final var solverFilePath = solverPath != null ? solverPath : installDir.resolve("bin").resolve(getSolverBinaryName());
-        return Z3SmtLibSolverFactory.create(solverFilePath, solverArgs, SemVer.of(version).compareTo(SemVer.of("4.5.0")) <= 0);
+        final var semVer = SemVer.of(version);
+        final Z3SmtLibSolverFactory.Z3ItpSupport itpSupport;
+        if(semVer.compareTo(SemVer.of("4.5.0")) <= 0) {
+            itpSupport = Z3SmtLibSolverFactory.Z3ItpSupport.OLD;
+        }
+        else if(semVer.compareTo(SemVer.of("4.8.8")) >= 0) {
+            itpSupport = Z3SmtLibSolverFactory.Z3ItpSupport.NEW;
+        }
+        else {
+            itpSupport = Z3SmtLibSolverFactory.Z3ItpSupport.NONE;
+        }
+        return Z3SmtLibSolverFactory.create(solverFilePath, solverArgs, itpSupport);
     }
 
     @Override
     public List<String> getSupportedVersions() {
         return Arrays.asList(
+            "5.4.1", "4.15.0",
             "4.8.12", "4.8.11", "3.8.10", "4.8.9", "4.8.8", "4.8.7", "4.8.6", "4.8.5", "4.8.4", "4.8.3",
             "4.8.2", "4.8.1", "4.7.1", "4.6.0", "4.5.0", "4.4.1", "4.4.0", "4.3.2"
         );
