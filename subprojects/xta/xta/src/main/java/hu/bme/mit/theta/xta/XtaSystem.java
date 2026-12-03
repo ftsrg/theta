@@ -105,6 +105,11 @@ public final class XtaSystem {
 		return process;
 	}
 
+	/** Unfolds the selections of all processes in place, see {@link XtaProcess#unfoldSelections()}. */
+	public void unfoldSelections() {
+		processes.forEach(XtaProcess::unfoldSelections);
+	}
+
 	public Expr<BoolType> getProp(){
 		return prop;
 	}

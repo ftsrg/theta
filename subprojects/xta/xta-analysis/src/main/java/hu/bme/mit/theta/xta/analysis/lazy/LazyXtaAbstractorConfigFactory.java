@@ -47,6 +47,13 @@ public final class LazyXtaAbstractorConfigFactory {
     LazyXtaAbstractorConfig<Prod2State<DConcr, CConcr>, Prod2State<DAbstr, CAbstr>, Prod2Prec<DPrec, CPrec>>
     create(final XtaSystem system, final DataStrategy2 dataStrategy, final ClockStrategy clockStrategy, final SearchStrategy searchStrategy, final ExprMeetStrategy meetStrategy) {
 
+        if (dataStrategy.getConcrDom() == DataStrategy2.ConcrDom.EXPL) {
+            // Explicit concrete states need deterministic actions: the lazy blocking
+            // (disable/cover) assumes one concrete successor per action, and a valuation cannot
+            // represent the set of values a selection may take. Unfold each select into one edge
+            // per value instead (modifies the system in place).
+            system.unfoldSelections();
+        }
         final Factory<DConcr, CConcr, DAbstr, CAbstr, DPrec, CPrec>
                 factory = new Factory<>(system, dataStrategy, clockStrategy, searchStrategy, meetStrategy);
         return factory.create();
