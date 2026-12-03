@@ -19,6 +19,7 @@ import com.google.common.collect.ImmutableList;
 import com.microsoft.z3.FuncDecl;
 import com.microsoft.z3.Status;
 import hu.bme.mit.theta.common.container.Containers;
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.core.decl.ConstDecl;
 import hu.bme.mit.theta.core.decl.Decl;
 import hu.bme.mit.theta.core.model.Valuation;
@@ -37,7 +38,11 @@ import hu.bme.mit.theta.solver.UCSolver;
 import hu.bme.mit.theta.solver.UnknownSolverStatusException;
 import hu.bme.mit.theta.solver.impl.StackImpl;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedList;
@@ -66,6 +71,14 @@ final class Z3Solver implements UCSolver, Solver {
 	private Collection<Expr<BoolType>> unsatCore;
 	private SolverStatus status;
 
+	// Instrumentation: expression DAG size of each assertion, kept in sync with the push/pop frames of the solver,
+	// so the size of the asserted formula is known at every check() without traversing it again.
+	private long[] sizeStack = new long[16];
+	private int sizeTop = 0;
+	private long sizeSum = 0;
+	private int[] frameStack = new int[8];
+	private int frameTop = 0;
+
 	public Z3Solver(final Z3SymbolTable symbolTable, final Z3TransformationManager transformationManager,
 					final Z3TermTransformer termTransformer, final com.microsoft.z3.Context z3Context,
 					final com.microsoft.z3.Solver z3Solver) {
@@ -77,6 +90,7 @@ final class Z3Solver implements UCSolver, Solver {
 
 		assertions = new StackImpl<>();
 		assumptions = Containers.createMap();
+		Instr.inc("z3.solvers");
 	}
 
 	////
@@ -84,13 +98,16 @@ final class Z3Solver implements UCSolver, Solver {
 	@Override
 	public void add(final Expr<BoolType> assertion) {
 		checkNotNull(assertion);
-		final com.microsoft.z3.BoolExpr term = (com.microsoft.z3.BoolExpr) transformationManager.toTerm(assertion);
-		add(assertion, term);
+		try (var p = Instr.phase("z3.add")) {
+			final com.microsoft.z3.BoolExpr term = (com.microsoft.z3.BoolExpr) transformationManager.toTerm(assertion);
+			add(assertion, term);
+		}
 	}
 
 	void add(final Expr<BoolType> assertion, final com.microsoft.z3.BoolExpr term) {
 		assertions.add(assertion);
 		z3Solver.add(term);
+		recordSize(assertion);
 		clearState();
 	}
 
@@ -98,23 +115,78 @@ final class Z3Solver implements UCSolver, Solver {
 	public void track(final Expr<BoolType> assertion) {
 		checkNotNull(assertion);
 
-		assertions.add(assertion);
-		final com.microsoft.z3.BoolExpr term = (com.microsoft.z3.BoolExpr) transformationManager.toTerm(assertion);
-		final String label = String.format(ASSUMPTION_LABEL, labelNum++);
-		final com.microsoft.z3.BoolExpr labelTerm = z3Context.mkBoolConst(label);
+		try (var p = Instr.phase("z3.add")) {
+			assertions.add(assertion);
+			final com.microsoft.z3.BoolExpr term = (com.microsoft.z3.BoolExpr) transformationManager.toTerm(assertion);
+			final String label = String.format(ASSUMPTION_LABEL, labelNum++);
+			final com.microsoft.z3.BoolExpr labelTerm = z3Context.mkBoolConst(label);
 
-		assumptions.put(label, assertion);
+			assumptions.put(label, assertion);
 
-		z3Solver.assertAndTrack(term, labelTerm);
+			z3Solver.assertAndTrack(term, labelTerm);
+			recordSize(assertion);
+		}
 
 		clearState();
 	}
 
 	@Override
 	public SolverStatus check() {
-		final Status z3Status = z3Solver.check();
+		final Instr.Phase phase = Instr.phase("z3.check");
+		final Status z3Status;
+		try {
+			z3Status = z3Solver.check();
+		} finally {
+			phase.close();
+		}
+		Instr.CheckResult result = switch (z3Status) {
+			case SATISFIABLE -> Instr.CheckResult.SAT;
+			case UNSATISFIABLE -> Instr.CheckResult.UNSAT;
+			default -> Instr.CheckResult.UNKNOWN;
+		};
+		long text = -1;
+		if (Instr.smtTextEnabled()) {
+			try (var p = Instr.phase("instr.smtText")) {
+				text = z3Solver.toString().length();
+			}
+		}
+		Instr.recordCheck(phase, result, sizeTop, sizeSum, text);
+		if (Instr.shouldDumpQuery(phase.lastNs())) {
+			Instr.dumpQuery(z3Solver::toString, result.name(), phase.lastNs());
+		}
 		status = transformStatus(z3Status);
 		return status;
+	}
+
+	private void recordSize(final Expr<BoolType> assertion) {
+		if (!Instr.formulaSizeEnabled()) {
+			return;
+		}
+		final long size;
+		try (var p = Instr.phase("instr.size")) {
+			size = dagSize(assertion);
+		}
+		if (sizeTop == sizeStack.length) {
+			sizeStack = Arrays.copyOf(sizeStack, sizeTop * 2);
+		}
+		sizeStack[sizeTop++] = size;
+		sizeSum += size;
+	}
+
+	/** Number of distinct (by identity) subexpressions of an expression. */
+	static long dagSize(final Expr<?> root) {
+		final Set<Expr<?>> seen = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+		final ArrayDeque<Expr<?>> todo = new ArrayDeque<>();
+		todo.push(root);
+		while (!todo.isEmpty()) {
+			final Expr<?> e = todo.pop();
+			if (seen.add(e)) {
+				for (final Expr<?> op : e.getOps()) {
+					todo.push(op);
+				}
+			}
+		}
+		return seen.size();
 	}
 
 	private SolverStatus transformStatus(final Status z3Status) {
@@ -130,24 +202,43 @@ final class Z3Solver implements UCSolver, Solver {
 
 	@Override
 	public void push() {
-		assertions.push();
-		z3Solver.push();
+		try (var p = Instr.phase("z3.push")) {
+			assertions.push();
+			z3Solver.push();
+		}
+		if (frameTop == frameStack.length) {
+			frameStack = Arrays.copyOf(frameStack, frameTop * 2);
+		}
+		frameStack[frameTop++] = sizeTop;
 	}
 
 	@Override
 	public void pop(final int n) {
-		assertions.pop(n);
-		z3Solver.pop(n);
+		try (var p = Instr.phase("z3.pop")) {
+			assertions.pop(n);
+			z3Solver.pop(n);
+		}
+		for (int i = 0; i < n && frameTop > 0; i++) {
+			final int target = frameStack[--frameTop];
+			while (sizeTop > target) {
+				sizeSum -= sizeStack[--sizeTop];
+			}
+		}
 		clearState();
 	}
 
 	@Override
 	public void reset() {
-		z3Solver.reset();
-		assertions.clear();
-		assumptions.clear();
-		symbolTable.clear();
-		transformationManager.reset();
+		try (var p = Instr.phase("z3.reset")) {
+			z3Solver.reset();
+			assertions.clear();
+			assumptions.clear();
+			symbolTable.clear();
+			transformationManager.reset();
+		}
+		sizeTop = 0;
+		sizeSum = 0;
+		frameTop = 0;
 		clearState();
 	}
 
@@ -162,7 +253,9 @@ final class Z3Solver implements UCSolver, Solver {
 		checkState(status == SolverStatus.SAT, "Cannot get model if status is not SAT.");
 
 		if (model == null) {
-			model = extractModel();
+			try (var p = Instr.phase("z3.model")) {
+				model = extractModel();
+			}
 		}
 
 		assert model != null;
@@ -184,7 +277,9 @@ final class Z3Solver implements UCSolver, Solver {
 		checkState(status == SolverStatus.UNSAT, "Cannot get unsat core if status is not UNSAT");
 
 		if (unsatCore == null) {
-			unsatCore = extractUnsatCore();
+			try (var p = Instr.phase("z3.ucore")) {
+				unsatCore = extractUnsatCore();
+			}
 		}
 
 		assert unsatCore != null;
@@ -264,7 +359,9 @@ final class Z3Solver implements UCSolver, Solver {
 
 			LitExpr<?> val = constToExpr.get(constDecl);
 			if (val == null) {
-				val = extractLiteral(constDecl);
+				try (var p = Instr.phase("z3.modelEval")) {
+					val = extractLiteral(constDecl);
+				}
 				if (val != null) {
 					constToExpr.put(constDecl, val);
 				}

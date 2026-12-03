@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.xta.analysis.ClockPred;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.analysis.Prec;
 import hu.bme.mit.theta.analysis.Trace;
 import hu.bme.mit.theta.analysis.algorithm.ARG;
@@ -70,7 +71,10 @@ public final class SingleXtaTraceRefiner <S extends ExprState, P extends Prec, R
         checkNotNull(prec);
         assert !arg.isSafe() : "ARG must be unsafe";
 
-        Optional<ArgTrace<XtaState<Prod2State<S, ZoneState>>, XtaAction>> optionalNewCex = arg.getCexs().filter(cex -> ArgCexCheckHandler.instance.checkIfCounterexampleNew(cex)).findFirst();
+        final Optional<ArgTrace<XtaState<Prod2State<S, ZoneState>>, XtaAction>> optionalNewCex;
+        try (var ph = Instr.phase("cexSelect")) {
+            optionalNewCex = arg.getCexs().filter(cex -> ArgCexCheckHandler.instance.checkIfCounterexampleNew(cex)).findFirst();
+        }
         final ArgTrace<XtaState<Prod2State<S, ZoneState>>, XtaAction> cexToConcretize = optionalNewCex.get();
 
         List<ZoneState> zoneStates = cexToConcretize.nodes().stream().map(ArgNode::getState).map(XtaState::getState).map(Prod2State::getState2).collect(Collectors.toList());
@@ -87,9 +91,16 @@ public final class SingleXtaTraceRefiner <S extends ExprState, P extends Prec, R
         final Trace<S, XtaAction> exprTrace = Trace.of(exprStates, exprActions);
 
 
-        final ExprTraceStatus<ZoneRefutation> cexZoneStatus = zoneTraceChecker.check(zoneTrace);
+        Instr.max("cex.length.max", exprTrace.length());
+        final ExprTraceStatus<ZoneRefutation> cexZoneStatus;
+        try (var ph = Instr.phase("traceCheck.zone")) {
+            cexZoneStatus = zoneTraceChecker.check(zoneTrace);
+        }
 
-        final ExprTraceStatus<R> cexExprStatus = exprTraceChecker.check(exprTrace);
+        final ExprTraceStatus<R> cexExprStatus;
+        try (var ph = Instr.phase("traceCheck.data")) {
+            cexExprStatus = exprTraceChecker.check(exprTrace);
+        }
 
         final Trace<XtaState<Prod2State<S, ZoneState>>, XtaAction> traceToConcretize = cexToConcretize.toTrace();
         logger.write(Logger.Level.INFO, "|  |  Trace length: %d%n", traceToConcretize.length());
@@ -113,26 +124,30 @@ public final class SingleXtaTraceRefiner <S extends ExprState, P extends Prec, R
 
             Prod2Refutation<R, ZoneRefutation> prod2Refutation = new Prod2Refutation<R, ZoneRefutation>(exprRefutation, zoneRefutation);
 
-            final XtaPrec<Prod2Prec<P, ClockPredPrec>> refinedPrec = precRefiner.refine(prec, traceToConcretize, prod2Refutation);
+            final XtaPrec<Prod2Prec<P, ClockPredPrec>> refinedPrec;
+            try (var ph = Instr.phase("precRefine")) {
+                refinedPrec = precRefiner.refine(prec, traceToConcretize, prod2Refutation);
+            }
             final int pruneIndex = prod2Refutation.getPruneIndex();
             assert 0 <= pruneIndex : "Pruning index must be non-negative";
             assert pruneIndex <= cexToConcretize.length() : "Pruning index larger than cex length";
 
             ArgCexCheckHandler.instance.addCounterexample(cexToConcretize);
 
-            switch (pruneStrategy) {
-                case LAZY:
-                    logger.write(Logger.Level.SUBSTEP, "|  |  Pruning from index %d...", pruneIndex);
-                    final ArgNode<XtaState<Prod2State<S, ZoneState>>, XtaAction> nodeToPrune = cexToConcretize.node(pruneIndex);
-                    arg.prune(nodeToPrune);
-
-                    break;
-                case FULL:
-                    logger.write(Logger.Level.SUBSTEP, "|  |  Pruning whole ARG", pruneIndex);
-                    arg.pruneAll();
-                    break;
-                default:
-                    throw new UnsupportedOperationException("Unsupported pruning strategy");
+            try (var ph = Instr.phase("prune")) {
+                switch (pruneStrategy) {
+                    case LAZY:
+                        logger.write(Logger.Level.SUBSTEP, "|  |  Pruning from index %d...", pruneIndex);
+                        final ArgNode<XtaState<Prod2State<S, ZoneState>>, XtaAction> nodeToPrune = cexToConcretize.node(pruneIndex);
+                        arg.prune(nodeToPrune);
+                        break;
+                    case FULL:
+                        logger.write(Logger.Level.SUBSTEP, "|  |  Pruning whole ARG", pruneIndex);
+                        arg.pruneAll();
+                        break;
+                    default:
+                        throw new UnsupportedOperationException("Unsupported pruning strategy");
+                }
             }
             logger.write(Logger.Level.SUBSTEP, "done%n");
 

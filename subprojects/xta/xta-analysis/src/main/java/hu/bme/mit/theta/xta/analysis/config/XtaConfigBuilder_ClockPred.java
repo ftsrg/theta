@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.xta.analysis.config;
 
+import hu.bme.mit.theta.analysis.instr.InstrAnalysis;
 import hu.bme.mit.theta.analysis.Action;
 import hu.bme.mit.theta.analysis.Analysis;
 import hu.bme.mit.theta.analysis.Prec;
@@ -214,8 +215,8 @@ public class XtaConfigBuilder_ClockPred {
 
         if(domain == Domain.EXPL){
             final Analysis<Prod2State<ExplState, ZoneState>, XtaAction, Prod2Prec<ExplPrec, ClockPredPrec>> prod2Analysis = Prod2Analysis.create(
-                    ExplStmtAnalysis.create(abstractionSolverFactory.createSolver(), xta.getInitVal().toExpr(), maxEnum),
-                    ClockPredAnalysis.create(initDBM)
+                    InstrAnalysis.create("data", ExplStmtAnalysis.create(abstractionSolverFactory.createSolver(), xta.getInitVal().toExpr(), maxEnum)),
+                    InstrAnalysis.create("clock", ClockPredAnalysis.create(initDBM))
             );
             final Analysis<XtaState<Prod2State<ExplState, ZoneState>>, XtaAction, XtaPrec<Prod2Prec<ExplPrec, ClockPredPrec>>> analysis = XtaAnalysis.create(xta,prod2Analysis);
 
@@ -397,8 +398,8 @@ public class XtaConfigBuilder_ClockPred {
                     throw new UnsupportedOperationException(domain + " domain is not supported.");
             }
             final Analysis<Prod2State<PredState, ZoneState>, XtaAction, Prod2Prec<PredPrec, ClockPredPrec>> prod2Analysis = Prod2Analysis.create(
-                    PredAnalysis.create(analysisSolver, predAbstractor, xta.getInitVal().toExpr()),
-                    ClockPredAnalysis.create(initDBM)
+                    InstrAnalysis.create("data", PredAnalysis.create(analysisSolver, predAbstractor, xta.getInitVal().toExpr())),
+                    InstrAnalysis.create("clock", ClockPredAnalysis.create(initDBM))
             );
             final Analysis<XtaState<Prod2State<PredState, ZoneState>>, XtaAction, XtaPrec<Prod2Prec<PredPrec, ClockPredPrec>>> analysis = XtaAnalysis.create(xta,prod2Analysis);
 

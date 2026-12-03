@@ -24,11 +24,16 @@ import hu.bme.mit.theta.analysis.algorithm.SafetyChecker;
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
 import hu.bme.mit.theta.analysis.algorithm.runtimecheck.ArgCexCheckHandler;
 import hu.bme.mit.theta.common.Utils;
+import hu.bme.mit.theta.common.instr.Instr;
+
 import hu.bme.mit.theta.common.logging.Logger;
 import hu.bme.mit.theta.common.logging.Logger.Level;
 import hu.bme.mit.theta.common.logging.NullLogger;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
+
 
 import static com.google.common.base.Preconditions.checkNotNull;
 
@@ -73,22 +78,37 @@ public final class CegarChecker<S extends State, A extends Action, P extends Pre
 		int iteration = 0;
 		do {
 			++iteration;
+			Instr.set("cegar.iteration", iteration);
+			final long iterAbstractorStartNs = System.nanoTime();
+			long iterRefinerNs = 0;
 
 			logger.write(Level.MAINSTEP, "Iteration %d%n", iteration);
 			logger.write(Level.MAINSTEP, "| Checking abstraction...%n");
 			final long abstractorStartTime = stopwatch.elapsed(TimeUnit.MILLISECONDS);
-			abstractorResult = abstractor.check(arg, prec);
+			try (var ph = Instr.phase("abstractor")) {
+				abstractorResult = abstractor.check(arg, prec);
+			}
 			abstractorTime += stopwatch.elapsed(TimeUnit.MILLISECONDS) - abstractorStartTime;
+			final long iterAbstractorNs = System.nanoTime() - iterAbstractorStartNs;
+			final long iterArgSize = Instr.enabled() ? arg.size() : -1;
+
 			logger.write(Level.MAINSTEP, "| Checking abstraction done, result: %s%n", abstractorResult);
 
 			if (abstractorResult.isUnsafe()) {
-				ArgCexCheckHandler.instance.checkAndStop(arg, prec);
+				try (var ph = Instr.phase("argCexCheck")) {
+					ArgCexCheckHandler.instance.checkAndStop(arg, prec);
+				}
 
 				P lastPrec = prec;
 				logger.write(Level.MAINSTEP, "| Refining abstraction...%n");
 				final long refinerStartTime = stopwatch.elapsed(TimeUnit.MILLISECONDS);
-				refinerResult = refiner.refine(arg, prec);
+				final long iterRefinerStartNs = System.nanoTime();
+				try (var ph = Instr.phase("refiner")) {
+					refinerResult = refiner.refine(arg, prec);
+				}
+				iterRefinerNs = System.nanoTime() - iterRefinerStartNs;
 				refinerTime += stopwatch.elapsed(TimeUnit.MILLISECONDS) - refinerStartTime;
+
 				logger.write(Level.MAINSTEP, "Refining abstraction done, result: %s%n", refinerResult);
 
 				if (refinerResult.isSpurious()) {
@@ -103,7 +123,21 @@ public final class CegarChecker<S extends State, A extends Action, P extends Pre
 
 			}
 
+			if (Instr.enabled()) {
+				final Map<String, Object> iter = new LinkedHashMap<>();
+				iter.put("iter", iteration);
+				iter.put("abstractor_ms", Instr.msNum(iterAbstractorNs));
+				iter.put("abstractor_result", abstractorResult.isSafe() ? "safe" : "unsafe");
+				iter.put("arg_size", iterArgSize);
+				iter.put("refiner_ms", abstractorResult.isUnsafe() ? Instr.msNum(iterRefinerNs) : null);
+				iter.put("refiner_result", abstractorResult.isSafe() ? null
+					: (refinerResult.isUnsafe() ? "unsafe" : "spurious"));
+				iter.put("arg_size_after_prune", abstractorResult.isUnsafe() && refinerResult.isSpurious() ? arg.size() : null);
+				iter.put("prec", Instr.precSize(prec));
+				Instr.iteration(iter);
+			}
 		} while (!abstractorResult.isSafe() && !refinerResult.isUnsafe());
+
 
 		stopwatch.stop();
 		SafetyResult<S, A> cegarResult = null;

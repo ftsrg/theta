@@ -15,6 +15,7 @@
  */
 package hu.bme.mit.theta.analysis.algorithm;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import static com.google.common.base.Preconditions.checkNotNull;
 
 import java.util.ArrayList;
@@ -90,17 +91,30 @@ public final class ArgBuilder<S extends State, A extends Action, P extends Prec>
 		checkNotNull(prec);
 		final Collection<ArgNode<S, A>> newSuccNodes = new ArrayList<>();
 		final S state = node.getState();
-		final Collection<? extends A> actions = lts.getEnabledActionsFor(state);
+		final Collection<? extends A> actions;
+		try (var ph = Instr.phase("enabledActions")) {
+			actions = lts.getEnabledActionsFor(state);
+		}
+		Instr.inc("nodes.expanded");
 		final TransFunc<S, ? super A, ? super P> transFunc = analysis.getTransFunc();
 		for (final A action : actions) {
-			final Collection<? extends S> succStates = transFunc.getSuccStates(state, action, prec);
+			Instr.inc("actions");
+			final Collection<? extends S> succStates;
+			try (var ph = Instr.phase("post")) {
+				succStates = transFunc.getSuccStates(state, action, prec);
+			}
 			for (final S succState : succStates) {
 				if (excludeBottom && succState.isBottom()) {
+					Instr.inc("post.bottom");
 					continue;
 				}
 				// Only add state if there is no covering sibling (with the same action)
-				if (node.getSuccNodes().noneMatch(n -> n.getInEdge().get().getAction().equals(action) &&
-						analysis.getPartialOrd().isLeq(succState, n.getState()))) {
+				final boolean noCoveringSibling;
+				try (var ph = Instr.phase("siblingCheck")) {
+					noCoveringSibling = node.getSuccNodes().noneMatch(n -> n.getInEdge().get().getAction().equals(action) &&
+						analysis.getPartialOrd().isLeq(succState, n.getState()));
+				}
+				if (noCoveringSibling) {
 					final boolean isTarget = target.test(succState);
 					final ArgNode<S, A> newNode = node.arg.createSuccNode(node, action, succState, isTarget);
 					newSuccNodes.add(newNode);

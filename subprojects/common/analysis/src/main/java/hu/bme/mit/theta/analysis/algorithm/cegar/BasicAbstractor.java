@@ -15,6 +15,7 @@
  */
 package hu.bme.mit.theta.analysis.algorithm.cegar;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.analysis.Action;
 import hu.bme.mit.theta.analysis.Prec;
 import hu.bme.mit.theta.analysis.State;
@@ -78,7 +79,9 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 
 		if (!arg.isInitialized()) {
 			logger.write(Level.SUBSTEP, "|  |  (Re)initializing ARG...");
-			argBuilder.init(arg, prec);
+			try (var ph = Instr.phase("init")) {
+				argBuilder.init(arg, prec);
+			}
 			logger.write(Level.SUBSTEP, "done%n");
 		}
 
@@ -86,7 +89,9 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 
 		long startNodes = arg.getNodes().count();
 		long startIncompleteNodes = arg.getIncompleteNodes().count();
-		ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+		try (var ph = Instr.phase("argCexCheck")) {
+			ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+		}
 		logger.write(Level.INFO, "|  |  Starting ARG: %d nodes, %d incomplete, %d unsafe%n", arg.getNodes().count(),
 				arg.getIncompleteNodes().count(), arg.getUnsafeNodes().count());
 		logger.write(Level.SUBSTEP, "|  |  Building ARG...");
@@ -100,17 +105,28 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 		if (!stopCriterion.canStop(arg)) {
 			while (!waitlist.isEmpty()) {
 				final ArgNode<S, A> node = waitlist.remove();
+				Instr.max("waitlist.max", waitlist.size() + 1);
 
 				Collection<ArgNode<S, A>> newNodes = Collections.emptyList();
-				close(node, reachedSet.get(node));
+				try (var ph = Instr.phase("close")) {
+					close(node, reachedSet.get(node));
+				}
 				if (!node.isSubsumed() && !node.isTarget()) {
-					newNodes = argBuilder.expand(node, prec);
-					reachedSet.addAll(newNodes);
-					waitlist.addAll(newNodes);
+					try (var ph = Instr.phase("expand")) {
+						newNodes = argBuilder.expand(node, prec);
+						reachedSet.addAll(newNodes);
+						waitlist.addAll(newNodes);
+					}
 				}
 
-				ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
-				if (stopCriterion.canStop(arg, newNodes)) break;
+				try (var ph = Instr.phase("argCexCheck")) {
+					ArgCexCheckHandler.instance.setCurrentArg(new AbstractArg<S, A, P>(arg, prec));
+				}
+				final boolean stop;
+				try (var ph = Instr.phase("stopCheck")) {
+					stop = stopCriterion.canStop(arg, newNodes);
+				}
+				if (stop) break;
 			}
 		}
 
@@ -133,7 +149,13 @@ public final class BasicAbstractor<S extends State, A extends Action, P extends 
 			return;
 		}
 		for (final ArgNode<S, A> candidate : candidates) {
-			if (candidate.mayCover(node)) {
+			Instr.inc("close.candidates");
+			final boolean mayCover;
+			try (var ph = Instr.phase("mightCover")) {
+				mayCover = candidate.mayCover(node);
+			}
+			if (mayCover) {
+				Instr.inc("cover.success");
 				node.cover(candidate);
 				return;
 			}
