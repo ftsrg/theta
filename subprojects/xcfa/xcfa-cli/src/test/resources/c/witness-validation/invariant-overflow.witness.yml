@@ -1,0 +1,26 @@
+- entry_type: invariant_set
+  metadata:
+    format_version: "2.2"
+    uuid: "00000000-0000-4000-8000-000000000006"
+    creation_time: "2026-12-02T12:00:00Z"
+    producer:
+      name: "Handcrafted"
+      version: "1.0"
+    task:
+      input_files:
+        - "invariant-overflow.i"
+      input_file_hashes:
+        "invariant-overflow.i": "0000000000000000000000000000000000000000000000000000000000000000"
+      specification: "CHECK( init(main()), LTL(G ! overflow) )"
+      data_model: "ILP32"
+      language: "C"
+  content:
+  - invariant:
+      type: location_invariant
+      location:
+        file_name: "invariant-overflow.i"
+        line: 10
+        column: 5
+        function: "main"
+      value: "x == 1"
+      format: c_expression
