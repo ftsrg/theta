@@ -171,9 +171,12 @@ enum class DssPreconditionHandling {
   /**
    * CPAchecker's paper version (`DCPAAlgorithm.runAnalysis`): a postcondition is new only if it
    * does not imply its sender's stored one, and a new one from outside the block's loop forgets the
-   * loop predecessors' (`getLoopPredecessorIds`). Runs start from the stored postconditions or top,
-   * under each kept violation condition, and send once every other loop predecessor is sound. Needs
-   * [DssViolationStorage.ORIGIN].
+   * loop predecessors' (`getLoopPredecessorIds`). Runs start from the stored postconditions only
+   * once they are complete (every predecessor has sent, every loop predecessor is sound), from top
+   * otherwise; unlike CPAchecker, which drops what it finds then, as a refutation from incomplete
+   * states would make SAFE unsound. A new complete precondition reruns the block under each
+   * received violation condition, and so does losing completeness after a run from stored ones.
+   * Needs [DssViolationStorage.ORIGIN].
    */
   CPACHECKER,
 }

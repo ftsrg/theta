@@ -149,6 +149,15 @@ class PredicateBlockBehavior(
   /** CPACHECKER: the loop predecessors that repeated their postcondition or are unreachable. */
   private val soundPredecessors = hashSetOf<String>()
 
+  /** CPACHECKER: the predecessors that sent a postcondition, `false` included. */
+  private val heardPredecessors = hashSetOf<String>()
+
+  /** CPACHECKER: the received conditions not kept (ORIGIN), by sender; rerun like the kept ones. */
+  private val unkeptConditions = LinkedHashMap<String, MutableList<Expr<BoolType>>>()
+
+  /** CPACHECKER: whether an analysis started from stored preconditions since the last rerun. */
+  private var analyzedFromStored = false
+
   /** [newOriginFromTop]: the origins of every received condition, kept or not. */
   private val seenOrigins = mutableListOf<Set<String>>()
 
@@ -251,9 +260,10 @@ class PredicateBlockBehavior(
     else if (storePrecondition(message) || pathsPending) analyzePrecondition() else emptyList()
 
   /**
-   * CPAchecker's `runAnalysis` ([DssPreconditionHandling.CPACHECKER]). CPAchecker reruns also while
-   * a loop predecessor is not sound and drops what it finds; this block does not run then, as a
-   * dropped path would count as sent.
+   * CPAchecker's `runAnalysis` ([DssPreconditionHandling.CPACHECKER]). While the stored
+   * preconditions may miss entry states ([storedStartComplete]), analyses start from top, so every
+   * received condition analyzed from stored ones is rerun then; a change of complete ones reruns
+   * them too. A refutation from states the entry has outgrown would make SAFE unsound.
    */
   private fun onPostConditionAsCpachecker(
     message: DssPostConditionMessage
@@ -261,6 +271,7 @@ class PredicateBlockBehavior(
     val sender = message.senderId
     val received = message.postconditions.filter { it != False() }
     val isLoopPredecessor = sender in loopPredecessorIds
+    heardPredecessors += sender
     var changed = false
     if (received.isEmpty()) {
       preconditions.remove(sender)
@@ -288,14 +299,23 @@ class PredicateBlockBehavior(
         preconditions[sender] = received.map { Summary(it, message.precision) }.toMutableList()
       }
     }
-    // A self-loop block is sound only once it repeats a postcondition, which needs this rerun
-    if (!changed || !soundPredecessors.containsAll(loopPredecessorIds - block.id)) {
-      return emptyList()
-    }
-    return violationConditions
+    val rerun = if (storedStartComplete()) changed else analyzedFromStored
+    if (!rerun) return emptyList()
+    analyzedFromStored = false
+    return (violationConditions.entries + unkeptConditions.entries)
       .flatMap { (from, conditions) -> conditions.map { from to it } }
       .flatMap { analyzeReceived(listOf(it)) }
   }
+
+  /**
+   * CPACHECKER: whether the stored preconditions cover every entry state: not at the root (top is
+   * its precondition), every predecessor has sent, and every loop predecessor is sound, a self-loop
+   * block itself too (a change outside the loop forgets its own postcondition as well).
+   */
+  private fun storedStartComplete(): Boolean =
+    !block.isRoot &&
+      heardPredecessors.containsAll(block.predecessorIds) &&
+      soundPredecessors.containsAll(loopPredecessorIds)
 
   override fun onViolationCondition(message: DssViolationConditionMessage): Collection<DssMessage> =
     if (byOrigin) onViolationConditionByOrigin(message)
@@ -323,7 +343,7 @@ class PredicateBlockBehavior(
       keptOrigins += message.origin
       statistics.violationConditionsKept++
       violationConditions.getOrPut(sender) { mutableListOf() } += condition
-    }
+    } else if (cpachecker) unkeptConditions.getOrPut(sender) { mutableListOf() } += condition
     val seen = seenOrigins.any { message.origin.containsAll(it) }
     seenOrigins += message.origin
     if (!newOriginFromTop || seen || loopPredecessorIds.isEmpty()) {
@@ -575,10 +595,12 @@ class PredicateBlockBehavior(
    * speculative run from top while a predecessor has not sent anything. Top comes at most once.
    */
   private fun startStates(): List<Pair<Summary, Boolean>> {
-    // CPAchecker's `prepareReachedSet`: the stored postconditions, or top if there are none
+    // CPAchecker's `prepareReachedSet`: the stored postconditions once they are complete, else top
     if (cpachecker) {
       val stored = preconditions.values.flatten().distinct()
-      return stored.ifEmpty { listOf(top()) }.map { it to false }
+      if (!storedStartComplete() || stored.isEmpty()) return listOf(top() to false)
+      analyzedFromStored = true
+      return stored.map { it to false }
     }
     val startStates = linkedSetOf<Summary>()
     startStates.addAll(preconditions.values.flatten())

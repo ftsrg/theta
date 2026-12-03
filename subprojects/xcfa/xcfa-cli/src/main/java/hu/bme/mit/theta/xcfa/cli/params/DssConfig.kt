@@ -244,8 +244,8 @@ data class DssConfig(
       "When a block reruns on a new precondition: THETA (the union of its states changed; runs " +
         "from every stored one, and from top while a predecessor is silent) or CPACHECKER (it " +
         "does not imply the sender's stored one; loop predecessors are forgotten when the rest " +
-        "change; runs from the stored ones or top, under each kept violation condition only, " +
-        "and sends once every other loop predecessor is stable). CPACHECKER needs " +
+        "change; runs from the stored ones once every predecessor has sent and every loop " +
+        "predecessor is stable, from top before). CPACHECKER needs " +
         "--dss-violation-storage ORIGIN",
   )
   var preconditionHandling: DssPreconditionHandling = DssPreconditionHandling.THETA,

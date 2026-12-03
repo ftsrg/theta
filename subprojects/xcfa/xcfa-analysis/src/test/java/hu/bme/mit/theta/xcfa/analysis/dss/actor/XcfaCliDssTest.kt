@@ -293,34 +293,15 @@ class XcfaCliDssTest {
     program: String,
   ) {
     assertTrue(
-      dssVerdict(
-          program,
-          "--dss-decomposition",
-          decomposition,
-          "--dss-reset-precision",
-          "--dss-start-state-atoms",
-          "false",
-          "--dss-violation-conditions",
-          "GRAPH_PATHS",
-          "--dss-cegar-refinement",
-          "MULTI_SEQ",
-          "--dss-violation-messages",
-          "PER_PATH",
-          "--dss-violation-storage",
-          "ORIGIN",
-          "--dss-origin-postcondition",
-          "NO_CONDITIONS",
-          "--dss-precondition-handling",
-          "CPACHECKER",
-          "--dss-new-origin-from-top",
-        )
+      dssVerdict(program, "--dss-decomposition", decomposition, *cpacheckerOptions)
         .contains(expected(program))
     )
   }
 
   /**
    * MathSAT's interpolants refute the one-iteration path at the loop entry, so the violation is
-   * found only if the self-loop block reruns on its own postconditions and resends known paths.
+   * found only if the self-loop block does not take that refutation as final and resends known
+   * paths.
    */
   @Test
   fun `CPAchecker's precondition handling finds the violation with MathSAT`() {
@@ -341,6 +322,46 @@ class XcfaCliDssTest {
     assumeTrue(!output.contains("A fatal error has been detected")) { "MathSAT crashed: $output" }
     assertTrue(output.contains("SafetyResult Unsafe")) { output }
   }
+
+  /**
+   * The loop's blocks wait for each other to be sound, and the root's postcondition makes the loop
+   * head forget the loop's states: a violation condition one unrolling short must still reach the
+   * root.
+   */
+  @Test
+  fun `CPAchecker's precondition handling finds a violation deep inside a loop`() {
+    val verdict =
+      dssVerdict(
+        "counter_unsafe",
+        "--dss-decomposition",
+        "MERGE",
+        "--dss-solver",
+        "Z3:new",
+        *cpacheckerOptions,
+      )
+    assertTrue(verdict.contains(expected("counter_unsafe"))) { verdict }
+  }
+
+  /** CPAchecker's DSS, as the `--dss-*` options emulate it. */
+  private val cpacheckerOptions =
+    arrayOf(
+      "--dss-reset-precision",
+      "--dss-start-state-atoms",
+      "false",
+      "--dss-violation-conditions",
+      "GRAPH_PATHS",
+      "--dss-cegar-refinement",
+      "MULTI_SEQ",
+      "--dss-violation-messages",
+      "PER_PATH",
+      "--dss-violation-storage",
+      "ORIGIN",
+      "--dss-origin-postcondition",
+      "NO_CONDITIONS",
+      "--dss-precondition-handling",
+      "CPACHECKER",
+      "--dss-new-origin-from-top",
+    )
 
   @ParameterizedTest(name = "{0} on {1}")
   @MethodSource("options")

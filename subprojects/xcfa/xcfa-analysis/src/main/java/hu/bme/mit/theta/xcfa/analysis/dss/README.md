@@ -113,9 +113,13 @@ Checkers are injected as `(XCFA) -> XcfaChecker`, so these packages do not depen
   predicate states are not canonical, so the same entry states can arrive split differently.
 * **A violation condition reached from top is always reported**, also when it was sent before: the
   predecessor replaces its stored condition with each new one, so suppressing it would lose it.
-* **A self-loop block does not wait for its own soundness** (`--dss-precondition-handling
-  CPACHECKER`): it would become sound only by repeating a postcondition, which needs the very rerun
-  the wait suppresses, so its run would stall and quiescence would report a wrong SAFE.
+* **Runs start from top while the stored preconditions may be incomplete**
+  (`--dss-precondition-handling CPACHECKER`): a predecessor has not sent, a loop predecessor (the
+  block itself on a self-loop) is not sound, or the block is the root. CPAchecker runs from what it
+  stored and drops the results, but a refutation from those states is final here, and two blocks of
+  a loop that wait for each other's soundness never rerun: quiescence would report a wrong SAFE.
+  Every received condition, kept or not, reruns when complete preconditions change, or when they
+  stop being complete after a run from them.
 * **A known path found from a new start state is sent again** (`--dss-violation-storage ORIGIN`):
   the receiver does not keep a condition whose path includes a kept one's, so a path sent once and
   refuted under the old preconditions would be lost; the receiver reanalyzes such a repeat.

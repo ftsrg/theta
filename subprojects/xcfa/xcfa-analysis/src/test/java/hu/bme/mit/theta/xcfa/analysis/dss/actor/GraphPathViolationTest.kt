@@ -19,6 +19,7 @@ import hu.bme.mit.theta.common.logging.NullLogger
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And
 import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Or
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Gt
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
@@ -328,6 +329,44 @@ class GraphPathViolationTest {
     assertTrue(afterFirst > beforeFirst, "the first postcondition reruns the kept condition")
     assertEquals(afterFirst, afterStronger, "a stronger postcondition reruns nothing")
     assertTrue(afterWeaker > afterStronger, "a weaker postcondition reruns")
+  }
+
+  @Test
+  fun `with CPAchecker's precondition handling, a silent loop predecessor means a run from top`() {
+    val x = twoErrors.intVar("x").ref
+    val procedure = twoErrors.procedures.single()
+    val block =
+      SingleBlockDecomposition.decompose(procedure)
+        .root
+        .copy(predecessorIds = setOf("entry", "loop"))
+    val behavior =
+      PredicateBlockBehavior(
+        twoErrors,
+        procedure,
+        block,
+        roster(Refinement.MULTI_SEQ, true),
+        useGlobalPredicatePool = false,
+        violationConditionMode = DssViolationConditions.GRAPH_PATHS,
+        violationMessages = DssViolationMessages.PER_PATH,
+        violationStorage = DssViolationStorage.ORIGIN,
+        preconditionHandling = DssPreconditionHandling.CPACHECKER,
+        loopPredecessorIds = setOf("loop"),
+      )
+    behavior.onPostCondition(DssPostConditionMessage("entry", And(Gt(x, Int(-1)), Lt(x, Int(1)))))
+
+    // Only x = 0 has entered so far, but the loop may still bring x = 6
+    val sent =
+      behavior.onViolationCondition(
+        DssViolationConditionMessage("succ", Gt(x, Int(100)), addsPath = true, origin = setOf("e"))
+      )
+
+    val atSix = And(Gt(x, Int(5)), Lt(x, Int(7)))
+    assertTrue(
+      sent.filterIsInstance<DssViolationConditionMessage>().any {
+        !operators.isUnsat(And(it.violationCondition!!, atSix))
+      },
+      "the x > 5 path is sent: $sent",
+    )
   }
 
   @Test
