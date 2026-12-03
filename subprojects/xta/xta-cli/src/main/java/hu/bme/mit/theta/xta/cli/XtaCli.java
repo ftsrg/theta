@@ -26,6 +26,8 @@ import hu.bme.mit.theta.analysis.algorithm.SafetyChecker;
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
 import hu.bme.mit.theta.analysis.algorithm.SearchStrategy;
 import hu.bme.mit.theta.analysis.algorithm.cegar.Abstractor;
+import hu.bme.mit.theta.analysis.algorithm.cegar.AbstractorResult;
+import hu.bme.mit.theta.analysis.algorithm.cegar.CegarStatistics;
 import hu.bme.mit.theta.analysis.algorithm.lazy.LazyState;
 import hu.bme.mit.theta.analysis.algorithm.runtimecheck.ArgCexCheckHandler;
 import hu.bme.mit.theta.analysis.expr.ExprMeetStrategy;
@@ -131,6 +133,10 @@ public final class XtaCli {
 	@Parameter(names = "--version", description = "Display version", help = true)
 	boolean versionInfo = false;
 
+	// BenchExec's tools/theta.py appends "--property <file>" when the task has a property file.
+	@Parameter(names = "--property", description = "Property file (accepted for BenchExec compatibility and ignored; the property is the model's prop block)")
+	String propertyFile = null;
+
 	public XtaCli(final String[] args) {
 		this.args = args;
 		this.writer = new BasicTableWriter(System.out, ",", "\"", "\"");
@@ -178,8 +184,24 @@ public final class XtaCli {
 			system, new DataStrategy2(concrDataDom, abstrDataDom, dataItpStrategy),
 			clockStrategy, searchStrategy, exprMeetStrategy
 		);
+		final long startNs = System.nanoTime();
 		final var result = abstractor.check();
+		final long algorithmTimeMs = (System.nanoTime() - startNs) / 1_000_000;
 		resultPrinter(result.isSafe(), result.isUnsafe(), system);
+		printLazyMetrics(result, abstractor, algorithmTimeMs);
+	}
+
+	// Same output format as printCombinedMetrics. The lazy algorithm builds a single ARG without
+	// CEGAR iterations, so there is no iteration count and no abstractor/refiner split.
+	private void printLazyMetrics(final AbstractorResult result, final LazyXtaAbstractorConfig<?, ?, ?> abstractor,
+								  final long algorithmTimeMs) {
+		System.out.println("Algorithm time ms: " + algorithmTimeMs);
+		System.out.println("ARG size: " + abstractor.getArg().size());
+		if (result.isUnsafe()) {
+			// The lazy abstractor stops at the first target node.
+			abstractor.getArg().getCexs().findFirst()
+				.ifPresent(cex -> System.out.println("Error trace length: " + cex.length()));
+		}
 	}
 
 	private void runCombined(final XtaSystem system) {
@@ -207,9 +229,32 @@ public final class XtaCli {
 		try {
 			final var result = config.check();
 			resultPrinter(result.isSafe(), result.isUnsafe(), system);
+			printCombinedMetrics(result);
 		} catch (NotSolvableException ex) {
 			ex.printStackTrace();
 			System.exit(9);
+		}
+	}
+
+	/**
+	 * Prints metrics of the combined algorithm as "Identifier: value" lines.
+	 * BenchExec's tools/theta.py extracts a column from the last line starting with the
+	 * column identifier, taking the text after the first ':' (up to a '(' if present),
+	 * so identifiers must not contain ':' and values must not contain '('.
+	 */
+	private void printCombinedMetrics(final SafetyResult<?, ?> result) {
+		result.getStats().ifPresent(stats -> {
+			if (stats instanceof CegarStatistics cegarStats) {
+				System.out.println("Iterations: " + cegarStats.getIterations());
+				System.out.println("Algorithm time ms: " + cegarStats.getAlgorithmTimeMs());
+				System.out.println("Abstractor time ms: " + cegarStats.getAbstractorTimeMs());
+				System.out.println("Refiner time ms: " + cegarStats.getRefinerTimeMs());
+			}
+		});
+		// Final ARG, i.e., the one built in the last CEGAR iteration.
+		System.out.println("ARG size: " + result.getArg().size());
+		if (result.isUnsafe()) {
+			System.out.println("Error trace length: " + result.asUnsafe().getTrace().length());
 		}
 	}
 
