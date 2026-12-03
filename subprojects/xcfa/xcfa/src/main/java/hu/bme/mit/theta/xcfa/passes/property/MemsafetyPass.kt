@@ -61,6 +61,7 @@ import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.model.*
 import hu.bme.mit.theta.xcfa.passes.ProcedurePass
 import hu.bme.mit.theta.xcfa.passes.library.EntryArgumentsPass
+import hu.bme.mit.theta.xcfa.passes.memory.FlatMemoryPass
 import hu.bme.mit.theta.xcfa.passes.memory.PtrSizeToMemoryPass
 import hu.bme.mit.theta.xcfa.passes.memory.UnsupportedPointerSplitException
 import hu.bme.mit.theta.xcfa.passes.splitIf
@@ -426,7 +427,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     val base = pointerType.castTo(deref.array)
     if (!parseContext.memoryModel.flatAddressing()) return Eq(base, pointerType.nullValue)
     val ptr = pointerType.smtType
-    val addr = Add(cast(base, ptr), cast(pointerType.castTo(deref.offset), ptr))
+    val addr = Add(cast(base, ptr), cast(flatOffset(deref), ptr))
     return And(
       Geq(addr, pointerType.nullValue),
       Lt(addr, pointerType.getValue(FlatAddressSpace.FIRST.toString())),
@@ -468,8 +469,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     val end = fitsall.getValue("${lastByte(deref) + 1}")
     val known = provenance(deref.array)?.takeIf { it != nullBase }
     staticSizes(builder.parent)?.let { sizes ->
-      val address =
-        Add(cast(pointerType.castTo(deref.array), ptr), cast(pointerType.castTo(deref.offset), ptr))
+      val address = Add(cast(pointerType.castTo(deref.array), ptr), cast(flatOffset(deref), ptr))
       val valid = sizes.map { (start, size) -> inObject(address, start, size) }
       val unknownBad = Not(Or(valid))
       if (known == null) return Pair(emptyList(), unknownBad)
@@ -483,8 +483,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
       return Pair(emptyList(), ite(Neq(known, nullBase), knownBad, unknownBad))
     }
     val extentVar = builder.parent.getObjExtentVar()!!
-    val address =
-      Add(cast(pointerType.castTo(deref.array), ptr), cast(pointerType.castTo(deref.offset), ptr))
+    val address = Add(cast(pointerType.castTo(deref.array), ptr), cast(flatOffset(deref), ptr))
     val knownBad =
       known?.let {
         outsideObject(address, it, ArrayReadExpr.create<Type, Type>(sizeVar.ref, it), end)
@@ -493,8 +492,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     val counter = builder.parent.mallocVar(parseContext)
     val witness = Var("__theta_slot_${witnessCount++}", ptr)
     builder.addVar(witness)
-    val addr =
-      Add(cast(pointerType.castTo(deref.array), ptr), cast(pointerType.castTo(deref.offset), ptr))
+    val addr = Add(cast(pointerType.castTo(deref.array), ptr), cast(flatOffset(deref), ptr))
     val inRange =
       And(
         Geq(addr, pointerType.getValue(FlatAddressSpace.FIRST.toString())),
@@ -508,7 +506,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     // Fast path: the base is a slot start and the offset lies in its slot, so the witness can only
     // be the base. Deciding that without the witness is what keeps the common access cheap.
     val base = cast(pointerType.castTo(deref.array), ptr)
-    val offset = cast(pointerType.castTo(deref.offset), ptr).toFitsall()
+    val offset = cast(flatOffset(deref), ptr).toFitsall()
     val baseExtent = ArrayReadExpr.create<Type, Type>(extentVar.ref, base)
     val direct =
       And(
@@ -536,6 +534,9 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
       bad,
     )
   }
+
+  private fun flatOffset(deref: Dereference<*, *, *>): Expr<*> =
+    FlatMemoryPass.signedOffset(pointerType.castTo(deref.offset), parseContext)
 
   @Suppress("UNCHECKED_CAST")
   private fun ite(cond: Expr<BoolType>, then: Expr<BoolType>, `else`: Expr<BoolType>) =

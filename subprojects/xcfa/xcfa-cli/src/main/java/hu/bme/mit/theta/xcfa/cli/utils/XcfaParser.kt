@@ -33,6 +33,7 @@ import hu.bme.mit.theta.frontend.transformation.grammar.preprocess.ArithmeticTra
 import hu.bme.mit.theta.frontend.visitors.Btor2Visitor
 import hu.bme.mit.theta.llvm2xcfa.ArithmeticType
 import hu.bme.mit.theta.llvm2xcfa.XcfaUtils
+import hu.bme.mit.theta.xcfa.ErrorDetection
 import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.cli.params.*
 import hu.bme.mit.theta.xcfa.cli.witnesstransformation.ApplyWitnessPass
@@ -235,6 +236,10 @@ private fun parseC(
 ): XCFA {
   val violationWitness = property.witness?.witness?.takeIf { it.entryType == EntryType.VIOLATION }
   violationWitness?.let { ApplyWitnessPass.checkNoAvoidWaypoints(it) }
+  val correctnessWitness =
+    property.witness?.witness?.takeIf {
+      it.entryType == EntryType.INVARIANTS && property.inputProperty != ErrorDetection.TERMINATION
+    }
   var input =
     if (input.name.endsWith(".yml")) {
       try {
@@ -327,6 +332,7 @@ private fun parseC(
   logger.benchmark("%s", "Arithmetic: ${parseContext.arithmeticTraits}\n")
   // outside the retry above: reparsing cannot locate a waypoint that this parse did not
   violationWitness?.let { ApplyWitnessPass.checkAllWaypointsMatched(xcfaFromC, it) }
+  correctnessWitness?.let { ApplyWitnessPass.checkAllInvariantsMatched(xcfaFromC, it) }
   return xcfaFromC
 }
 

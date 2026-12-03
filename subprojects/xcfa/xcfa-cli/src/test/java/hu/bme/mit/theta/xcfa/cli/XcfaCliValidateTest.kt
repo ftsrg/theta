@@ -248,12 +248,121 @@ class XcfaCliValidateTest {
     }
 
     @JvmStatic
+    fun scopeAndLocationWitnesses(): Stream<Arguments> {
+      val overflow = "--property no-overflow.prp"
+      val memsafety = "--property valid-memsafety.prp --domain PRED_CART"
+      return Stream.of(
+        // an assumption names main's `input`, not the parameter of the inlined callee
+        Arguments.of(
+          "/c/witness-validation/assumption-scope.i",
+          "/c/witness-validation/assumption-scope.witness.yml",
+          null,
+          "SafetyResult Unsafe",
+        ),
+        Arguments.of(
+          "/c/witness-validation/assumption-scope.i",
+          "/c/witness-validation/assumption-scope.refuted-witness.yml",
+          null,
+          "SafetyResult Safe",
+        ),
+        // an assumption at an `if` holds before the call in its condition
+        Arguments.of(
+          "/c/witness-validation/condition-call.i",
+          "/c/witness-validation/condition-call.witness.yml",
+          null,
+          "SafetyResult Unsafe",
+        ),
+        // a branching waypoint taking the branch away from the target is refuted
+        Arguments.of(
+          "/c/witness-validation/branch-short-circuit.i",
+          "/c/witness-validation/branch-short-circuit.witness.yml",
+          null,
+          "SafetyResult Unsafe",
+        ),
+        Arguments.of(
+          "/c/witness-validation/branch-short-circuit.i",
+          "/c/witness-validation/branch-short-circuit.skipped-target-witness.yml",
+          null,
+          "SafetyResult Safe",
+        ),
+        // correctness invariants are checked under no-overflow as well
+        Arguments.of(
+          "/c/witness-validation/invariant-overflow.i",
+          "/c/witness-validation/invariant-overflow.witness.yml",
+          overflow,
+          "SafetyResult Safe",
+        ),
+        Arguments.of(
+          "/c/witness-validation/invariant-overflow.i",
+          "/c/witness-validation/invariant-overflow.false-witness.yml",
+          overflow,
+          "SafetyResult Unsafe",
+        ),
+        Arguments.of(
+          "/c/witness-validation/invariant-overflow.i",
+          "/c/witness-validation/invariant-overflow.declaration-witness.yml",
+          overflow,
+          "SafetyResult Unsafe",
+        ),
+        // flat addressing: a negative index steps back within the block
+        Arguments.of(
+          "/c/witness-validation/flat-negative-index.i",
+          "/c/witness-validation/flat-negative-index.witness.yml",
+          "$memsafety --memory-model flat",
+          "SafetyResult Unsafe",
+        ),
+        Arguments.of(
+          "/c/witness-validation/flat-negative-index-safe.i",
+          "/c/witness-validation/flat-negative-index-safe.witness.yml",
+          "$memsafety --memory-model flat",
+          "SafetyResult Safe",
+        ),
+        // a block holding part of a struct
+        Arguments.of(
+          "/c/witness-validation/partial-struct-block.i",
+          "/c/witness-validation/partial-struct-block.witness.yml",
+          memsafety,
+          "SafetyResult Unsafe",
+        ),
+        Arguments.of(
+          "/c/witness-validation/partial-struct-block-safe.i",
+          "/c/witness-validation/partial-struct-block-safe.witness.yml",
+          memsafety,
+          "SafetyResult Safe",
+        ),
+      )
+    }
+
+    @JvmStatic
     fun refusedWitnesses(): Stream<Arguments> {
+      val temporary = "/c/witness-validation/function-return-temporary.i"
+      val invariants = "/c/witness-validation/invariant-overflow.i"
+      val overflow = "--property no-overflow.prp"
       return Stream.of(
         // a waypoint that matches no program location
-        Arguments.of("/c/witness-validation/function-return-temporary.unmatched-witness.yml"),
+        Arguments.of(
+          temporary,
+          "/c/witness-validation/function-return-temporary.unmatched-witness.yml",
+          null,
+        ),
         // an avoid waypoint, which would not be enforced
-        Arguments.of("/c/witness-validation/function-return-temporary.avoid-witness.yml"),
+        Arguments.of(
+          temporary,
+          "/c/witness-validation/function-return-temporary.avoid-witness.yml",
+          null,
+        ),
+        // an invariant naming a global declared after its location
+        Arguments.of(
+          invariants,
+          "/c/witness-validation/invariant-overflow.undeclared-witness.yml",
+          overflow,
+        ),
+        // an invariant that matches no program location
+        Arguments.of(
+          invariants,
+          "/c/witness-validation/invariant-overflow.unmatched-witness.yml",
+          overflow,
+        ),
       )
     }
 
@@ -465,7 +574,7 @@ class XcfaCliValidateTest {
   }
 
   @ParameterizedTest
-  @MethodSource("multithreadedWitnesses", "functionReturnWitnesses")
+  @MethodSource("multithreadedWitnesses", "functionReturnWitnesses", "scopeAndLocationWitnesses")
   fun testWitnessValidation(
     filePath: String,
     witnessPath: String,
@@ -504,16 +613,17 @@ class XcfaCliValidateTest {
   /** A witness that cannot be applied faithfully is rejected as an error, not refuted. */
   @ParameterizedTest
   @MethodSource("refusedWitnesses")
-  fun testRefusedWitnessFails(witnessPath: String) {
+  fun testRefusedWitnessFails(filePath: String, witnessPath: String, extraArgs: String?) {
     val params =
       arrayOf(
         "--input-type",
         "C",
         "--input",
-        javaClass.getResource("/c/witness-validation/function-return-temporary.i")!!.path,
+        javaClass.getResource(filePath)!!.path,
         "--witness",
         javaClass.getResource(witnessPath)!!.path,
         "--stacktrace",
+        *(extraArgs?.split(" ")?.toTypedArray() ?: emptyArray()),
         "--debug",
         "--output-directory",
         createTempDirectory().absolutePathString(),

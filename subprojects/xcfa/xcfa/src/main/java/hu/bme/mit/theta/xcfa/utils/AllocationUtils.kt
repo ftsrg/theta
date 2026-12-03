@@ -25,6 +25,7 @@ import hu.bme.mit.theta.core.stmt.Stmts.Assume
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Add
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Div
+import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Gt
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Mul
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Sub
@@ -37,6 +38,7 @@ import hu.bme.mit.theta.core.type.abstracttype.NeqExpr
 import hu.bme.mit.theta.core.type.anytype.Dereference
 import hu.bme.mit.theta.core.type.anytype.RefExpr
 import hu.bme.mit.theta.core.type.anytype.Reference
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.Bool
 import hu.bme.mit.theta.core.type.bvtype.BvLitExpr
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr
 import hu.bme.mit.theta.core.type.inttype.IntType
@@ -63,6 +65,7 @@ import hu.bme.mit.theta.xcfa.model.StmtLabel
 import hu.bme.mit.theta.xcfa.model.XcfaBuilder
 import hu.bme.mit.theta.xcfa.model.XcfaGlobalVar
 import hu.bme.mit.theta.xcfa.model.XcfaLabel
+import hu.bme.mit.theta.xcfa.model.XcfaLocation
 import hu.bme.mit.theta.xcfa.model.XcfaProcedureBuilder
 import hu.bme.mit.theta.xcfa.model.getObjExtentVar
 import hu.bme.mit.theta.xcfa.model.getObjHeapVar
@@ -422,6 +425,43 @@ fun XcfaProcedureBuilder.memsafetyBound(
   }
   return cells
 }
+
+/**
+ * Checks that a block of [bytes] bound to [ret] holds whole elements where its element is a struct
+ * of several cells: a partial element has accessible leading members, but cells bound the element
+ * as a whole, so [memsafetyBound] would forbid them. A literal size is decided here and refused
+ * (rebuilding under bytes); any other gets a flag assigned whether it is whole, decided by
+ * [hu.bme.mit.theta.xcfa.passes.memory.CellBoundCheckPass] once the sizes are propagated.
+ */
+fun XcfaProcedureBuilder.cellBoundCheck(
+  parseContext: ParseContext,
+  ret: Expr<*>,
+  bytes: Expr<*>,
+): XcfaLabel? {
+  if (!parseContext.isCheckMemsafety || parseContext.memoryModel.byteAddressed()) return null
+  val pointee = (blockBinding(parseContext, ret) as? BlockBinding.Typed)?.pointee ?: return null
+  if (pointee is CArray || containsUnion(pointee) || hasFlexibleMember(pointee)) return null
+  if (CStruct.inlineCells(pointee) <= 1) return null
+  val elementBytes = ObjectLayout.sizeofBytes(pointee, parseContext.architecture).toBigInteger()
+  literalValue(bytes)?.let {
+    if (it.mod(elementBytes).signum() != 0) throw partialElement()
+    return null
+  }
+  val type = CComplexType.getType(bytes, parseContext)
+  val whole = Var("__theta_whole_elements_${XcfaLocation.uniqueCounter()}", Bool())
+  addVar(whole)
+  cellBoundChecks += whole
+  val size = type.castTo(bytes)
+  val element = type.getValue("$elementBytes")
+  // not Mod, which an unsigned bitvector does not have
+  val remainder = Sub(size, Mul(Div(size, element), element))
+  return StmtLabel(Assign(whole, Eq(remainder, type.nullValue)))
+}
+
+fun partialElement() =
+  RequiresByteAddressedMemoryException(
+    "A block holding part of a struct cannot be bounded in cells."
+  )
 
 /**
  * The cells a block of [bytes] holding [pointee] spans under the cell-per-value models: its whole

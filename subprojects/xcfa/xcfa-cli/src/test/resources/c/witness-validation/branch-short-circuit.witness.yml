@@ -1,0 +1,37 @@
+- entry_type: violation_sequence
+  metadata:
+    format_version: "2.2"
+    uuid: "00000000-0000-4000-8000-00000000000d"
+    creation_time: "2026-12-02T12:00:00Z"
+    producer:
+      name: "Handcrafted"
+      version: "1.0"
+    task:
+      input_files:
+        - "branch-short-circuit.i"
+      input_file_hashes:
+        "branch-short-circuit.i": "0000000000000000000000000000000000000000000000000000000000000000"
+      specification: "G ! call(reach_error())"
+      data_model: "ILP32"
+      language: "C"
+  content:
+  - segment:
+    - waypoint:
+        type: branching
+        action: follow
+        constraint:
+          value: "true"
+        location:
+          file_name: "branch-short-circuit.i"
+          line: 8
+          column: 5
+          function: "main"
+  - segment:
+    - waypoint:
+        type: target
+        action: follow
+        location:
+          file_name: "branch-short-circuit.i"
+          line: 8
+          column: 29
+          function: "main"

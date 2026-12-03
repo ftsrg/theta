@@ -22,11 +22,15 @@ import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.Type
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Add
 import hu.bme.mit.theta.core.type.anytype.Dereference
+import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
+import hu.bme.mit.theta.core.type.inttype.IntLitExpr
+import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.core.utils.TypeUtils.cast
 import hu.bme.mit.theta.core.utils.TypeUtils.getDefaultValue
 import hu.bme.mit.theta.frontend.FlatAddressSpace
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.MemoryModelType
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CPointer
 import hu.bme.mit.theta.xcfa.model.*
 import hu.bme.mit.theta.xcfa.passes.ProcedurePass
 import hu.bme.mit.theta.xcfa.passes.buildMemoryAssign
@@ -67,6 +71,18 @@ class FlatMemoryPass(val parseContext: ParseContext) : ProcedurePass {
       } else {
         rawId.toString()
       }
+
+    /**
+     * [offset] as the signed distance it stands for in a flat address. An offset is unsigned (see
+     * the frontend's `dereference`), so `p[-1]` carries 2^w - 1, which, added to an unbounded
+     * integer address instead of a wrapping pointer, would leave the object instead of stepping
+     * back.
+     */
+    fun signedOffset(offset: Expr<*>, parseContext: ParseContext): Expr<*> {
+      val value = (ExprUtils.simplify(offset) as? IntLitExpr)?.value ?: return offset
+      val limit = BigInteger.TWO.pow(CPointer(null, null, parseContext).width())
+      return if (value >= limit.shiftRight(1) && value < limit) Int(value - limit) else offset
+    }
   }
 
   override fun run(builder: XcfaProcedureBuilder): XcfaProcedureBuilder {
@@ -118,7 +134,7 @@ class FlatMemoryPass(val parseContext: ParseContext) : ProcedurePass {
   private fun <T : Type> Expr<T>.foldFlat(): Expr<T> =
     if (this is Dereference<*, *, *>) {
       val foldedArray = array.foldFlat()
-      val foldedOffset = offset.foldFlat()
+      val foldedOffset = signedOffset(offset.foldFlat(), parseContext)
       val baseType = foldedArray.type
       val flatIndex = Add(cast(foldedArray, baseType), cast(foldedOffset, baseType))
       Dereference.of(getDefaultValue(baseType), cast(flatIndex, baseType), type) as Expr<T>

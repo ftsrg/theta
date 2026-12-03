@@ -1,0 +1,26 @@
+- entry_type: violation_sequence
+  metadata:
+    format_version: "2.2"
+    uuid: "00000000-0000-4000-8000-000000000009"
+    creation_time: "2026-12-02T12:00:00Z"
+    producer:
+      name: "Handcrafted"
+      version: "1.0"
+    task:
+      input_files:
+        - "flat-negative-index.i"
+      input_file_hashes:
+        "flat-negative-index.i": "0000000000000000000000000000000000000000000000000000000000000000"
+      specification: "CHECK( init(main()), LTL(G valid-free) )"
+      data_model: "ILP32"
+      language: "C"
+  content:
+  - segment:
+    - waypoint:
+        type: target
+        action: follow
+        location:
+          file_name: "flat-negative-index.i"
+          line: 13
+          column: 5
+          function: "main"

@@ -48,6 +48,9 @@ public abstract class CStatement {
     // start of the innermost full expression this statement was built for, if known
     private Optional<SourcePosition> fullExpression = Optional.empty();
 
+    // the identifiers visible where this statement starts, if known
+    private Optional<VariableScope> scope = Optional.empty();
+
     protected CStatement(ParseContext parseContext) {
         this.parseContext = parseContext;
         if (parseContext != null) {
@@ -61,6 +64,14 @@ public abstract class CStatement {
 
     public void setFullExpression(SourcePosition fullExpression) {
         this.fullExpression = Optional.of(fullExpression);
+    }
+
+    public Optional<VariableScope> getScope() {
+        return scope;
+    }
+
+    public void setScope(VariableScope scope) {
+        this.scope = Optional.of(scope);
     }
 
     public String getId() {

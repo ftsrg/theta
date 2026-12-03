@@ -332,6 +332,23 @@ class FrontendXcfaBuilder(
     )
 
   /**
+   * The edge entering [statement], labelled with its position: the calls of its expression run
+   * before the labels of the statement itself, so this is where (e.g. witness) locations at the
+   * statement's start hold.
+   */
+  private fun statementEntry(
+    lastLoc: XcfaLocation,
+    initLoc: XcfaLocation,
+    statement: CStatement,
+  ): XcfaEdge =
+    XcfaEdge(
+      lastLoc,
+      initLoc,
+      label = StmtLabel(SkipStmt.getInstance(), metadata = getMetadata(statement)),
+      metadata = getMetadata(statement),
+    )
+
+  /**
    * Builds [guard] up to its decision and returns where the decision is taken. If every path there
    * neither blocks nor writes a variable in scope at the loop, the states at that location are the
    * states where the guard is evaluated, so it gets a [LoopHead].
@@ -2770,7 +2787,7 @@ class FrontendXcfaBuilder(
     builder.addLoc(mainBranch)
     builder.addLoc(elseBranch)
     builder.addLoc(initLoc)
-    var xcfaEdge: XcfaEdge = XcfaEdge(lastLoc, initLoc, metadata = getMetadata(statement))
+    var xcfaEdge: XcfaEdge = statementEntry(lastLoc, initLoc, statement)
     builder.addEdge(xcfaEdge)
     val endGuard =
       buildWithoutPostStatement(
@@ -2852,7 +2869,7 @@ class FrontendXcfaBuilder(
     val expr = statement.expr
     val initLoc = getLoc(builder, statement.id, metadata = getMetadata(statement))
     builder.addLoc(initLoc)
-    val xcfaEdge: XcfaEdge = XcfaEdge(lastLoc, initLoc, metadata = EmptyMetaData)
+    val xcfaEdge: XcfaEdge = statementEntry(lastLoc, initLoc, statement)
     builder.addEdge(xcfaEdge)
     val endExpr =
       expr?.accept(this, ParamPack(builder, initLoc, breakLoc, continueLoc, returnLoc)) ?: initLoc
@@ -2906,7 +2923,7 @@ class FrontendXcfaBuilder(
     builder.addLoc(initLoc)
     val endLoc = getAnonymousLoc(builder, metadata = getMetadata(statement))
     builder.addLoc(endLoc)
-    val edge: XcfaEdge = XcfaEdge(lastLoc, initLoc, metadata = getMetadata(statement))
+    val edge: XcfaEdge = statementEntry(lastLoc, initLoc, statement)
     builder.addEdge(edge)
     val endInit =
       buildWithoutPostStatement(

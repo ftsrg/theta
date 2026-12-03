@@ -25,6 +25,7 @@ import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.stmt.AssignStmt
 import hu.bme.mit.theta.core.stmt.AssumeStmt
 import hu.bme.mit.theta.core.stmt.HavocStmt
+import hu.bme.mit.theta.core.stmt.SkipStmt
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.LitExpr
 import hu.bme.mit.theta.core.type.Type
@@ -136,6 +137,29 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
      */
     private val instrumentations = mutableMapOf<XcfaBuilder, Instrumentation>()
 
+    /** The indices of the correctness witness entries whose invariant was located somewhere. */
+    private val matchedInvariants = mutableMapOf<XcfaBuilder, MutableSet<Int>>()
+
+    /**
+     * Fails if an invariant of the correctness [witness] applied to [xcfa] was located in no
+     * procedure: it would not be checked at all, so a wrong invariant would be confirmed.
+     */
+    fun checkAllInvariantsMatched(xcfa: XCFA, witness: YamlWitness) {
+      val matched =
+        xcfa.procedureBuilders.firstOrNull()?.let { matchedInvariants[it.parent] } ?: emptySet()
+      val unmatched =
+        witness.content.withIndex().mapNotNull { (index, entry) ->
+          entry.invariant?.takeIf { index !in matched }
+        }
+      check(unmatched.isEmpty()) {
+        "Cannot apply the correctness witness, no program location matches " +
+          unmatched.joinToString("; ") {
+            "invariant '${it.value}' at line ${it.location.line}" +
+              (it.location.column?.let { c -> ", column $c" } ?: "")
+          }
+      }
+    }
+
     /**
      * Fails if a non-avoid waypoint of the violation [witness] applied to [xcfa] was located in no
      * procedure. Its segment could never be passed, so the witness would be refuted for a reason
@@ -203,20 +227,23 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
         XcfaEdge,
         MutableMap<XcfaLabel, MutableSet<Expr<BoolType>>>,
       >() // on which edges, which labels must have these new assumptions beforehand.
-    for (item in witness.content) {
+    val matchedHere = matchedInvariants.computeIfAbsent(builder.parent) { mutableSetOf() }
+    for ((index, item) in witness.content.withIndex()) {
       item.invariant?.let {
         val loc = it.location
-        val labelsOnEdges =
+        val matched =
           statementToEdge
             .filter { (statement, _, _) ->
               statement.lineNumberStart == loc.line &&
                 (loc.column?.let { statement.colNumberStart + 1 == it } ?: true)
             }
-            .map { (_, label, edge) -> Pair(label, edge) }
+            .atStatementEntries()
+        val labelsOnEdges = matched.map { (_, label, edge) -> Pair(label, edge) }
         if (labelsOnEdges.isEmpty()) {
           // the invariant's location is in some other procedure
           return@let
         }
+        matchedHere += index
         val inv =
           getBoolExpressionFromC(
             it.value,
@@ -224,7 +251,7 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
             false,
             false,
             NullLogger.getInstance(),
-            builder.getVars() + builder.parent.getVars().map { it.wrappedVar },
+            variablesInScope(matched.map { it.first }, builder, loc.line),
           )
         for ((label, edge) in labelsOnEdges) {
           edgeToLabels
@@ -419,10 +446,16 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
             )
           } else null
 
-        val labelsOnEdges =
+        val decisions =
+          if (wp.waypoint.type == WaypointType.BRANCHING) branchDecisions(loc, statementToEdge)
+          else emptyList()
+        val matchedStatements =
           statementToEdge
             .filter { (statement, label, edge) ->
-              if (wp.waypoint.type == WaypointType.FUNCTION_RETURN) {
+              if (wp.waypoint.type == WaypointType.BRANCHING) {
+                // passed where the branch is decided, after the calls of its condition
+                decisions.any { it.second === label && it.third == edge }
+              } else if (wp.waypoint.type == WaypointType.FUNCTION_RETURN) {
                 // the format anchors function_return at the call's closing parenthesis
                 statement.lineNumberStop == loc.line &&
                   (loc.column == null ||
@@ -459,7 +492,10 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
                   (loc.column == null || statement.colNumberStart + 1 == loc.column)
               }
             }
-            .map { (_, label, edge) -> Pair(label, edge) }
+            .let {
+              if (wp.waypoint.type == WaypointType.ASSUMPTION) it.atStatementEntries() else it
+            }
+        val labelsOnEdges = matchedStatements.map { (_, label, edge) -> Pair(label, edge) }
         // A location counts as matched even where the waypoint's thread does not run.
         if (labelsOnEdges.isNotEmpty()) {
           instrumentation.matchedWaypoints.add(Pair(segmentIndex, waypointIndex))
@@ -473,10 +509,12 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
 
         // per matched label: a function_return constrains the variable its own call is havoced into
         val assumptions = mutableMapOf<XcfaLabel, XcfaLabel>()
+        val statements = matchedStatements.map { it.first }
         fun assumption(label: XcfaLabel) =
           assumptions.getOrPut(label) {
-            val expr =
-              Imply(guardPred, waypointConstraint(wp.waypoint, label, statementToEdge, builder))
+            val constraint =
+              waypointConstraint(wp.waypoint, label, statements, statementToEdge, builder)
+            val expr = Imply(guardPred, constraint)
             StmtLabel(AssumeStmt.of(expr), ChoiceType.NONE, EmptyMetaData)
           }
 
@@ -626,6 +664,7 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
   private fun waypointConstraint(
     wp: WaypointContent,
     matched: XcfaLabel,
+    matchedStatements: List<CStatement>,
     statementToEdge: LinkedHashSet<Triple<CStatement, XcfaLabel, XcfaEdge>>,
     builder: XcfaProcedureBuilder,
   ): Expr<BoolType> {
@@ -645,7 +684,7 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
           false,
           false,
           NullLogger.getInstance(),
-          builder.getVars() + builder.parent.getVars().map { it.wrappedVar },
+          variablesInScope(matchedStatements, builder, loc.line),
         )
       }
 
@@ -674,51 +713,25 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
           false,
           false,
           NullLogger.getInstance(),
-          (builder.getVars() + builder.parent.getVars().map { it.wrappedVar }).toList() + v,
+          variablesInScope(matchedStatements, builder, loc.line) + v,
         )
       }
 
       WaypointType.BRANCHING -> {
-        val branching =
-          statementToEdge
-            .mapNotNull { (statement, _, _) ->
-              if (
-                statement.lineNumberStart == loc.line &&
-                  (loc.column == null || statement.colNumberStart + 1 == loc.column)
-              )
-                statement
-              else null
-            }
-            .firstOrNull {
-              it is CWhile || it is CFor || it is CIf || it is CDoWhile
-            } // we hope it's a single ast node..
-          ?: error("Branching not on iteration/branching statement.")
-
         val guardAssume =
-          statementToEdge.mapNotNull {
-            if (
-              it.first == branching &&
-                it.second is StmtLabel &&
-                (it.second as StmtLabel).stmt is AssumeStmt &&
-                (it.second as StmtLabel).choiceType != ChoiceType.NONE
-            )
-              Pair((it.second as StmtLabel).choiceType, (it.second as StmtLabel).stmt as AssumeStmt)
-            else null
+          branchDecisions(loc, statementToEdge).map { (_, label, _) ->
+            Pair(label.choiceType, label.stmt as AssumeStmt)
           }
 
-        when (wp.constraint?.value) {
-          "true" -> {
-            guardAssume.first { it.first == ChoiceType.MAIN_PATH }.second.cond
+        val choice =
+          when (wp.constraint?.value) {
+            "true" -> ChoiceType.MAIN_PATH
+            "false" -> ChoiceType.ALTERNATIVE_PATH
+            else -> error("Unknown value for branching: ${wp.constraint?.value}")
           }
-
-          "false" -> {
-            guardAssume.first { it.first == ChoiceType.ALTERNATIVE_PATH }.second.cond
-          }
-
-          else -> {
-            error("Unknown value for branching: ${wp.constraint?.value}")
-          }
-        }
+        // a branch removed as statically infeasible has no decision left to constrain
+        guardAssume.firstOrNull { it.first == choice }?.second?.cond
+          ?: error("No ${wp.constraint?.value} branch of the branching at line ${loc.line}")
       }
 
       WaypointType.FUNCTION_ENTER,
@@ -726,6 +739,73 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
         // no-op now
         True()
       }
+    }
+  }
+
+  /**
+   * The variables a constraint at [statements] may name: those visible there in the C source. A
+   * name is resolved to the variable of [builder] it was declared as (or, if a pass replaced that,
+   * e.g. by a per-thread copy, to the only one with its name). Names it cannot resolve are left
+   * out, so the constraint fails to parse instead of binding to another declaration of the name.
+   */
+  private fun variablesInScope(
+    statements: Collection<CStatement>,
+    builder: XcfaProcedureBuilder,
+    line: Int,
+  ): List<VarDecl<*>> {
+    val scopes = statements.mapNotNull { it.scope.getOrNull() }.distinct()
+    check(scopes.isNotEmpty()) { "Cannot tell which identifiers are visible at line $line" }
+    val visible = LinkedHashMap<String, VarDecl<*>>()
+    for (scope in scopes) {
+      for ((name, decl) in scope.variables) {
+        check(visible.putIfAbsent(name, decl).let { it == null || it == decl }) {
+          "Identifier $name refers to different declarations at line $line"
+        }
+      }
+    }
+    val available = (builder.getVars() + builder.parent.getVars().map { it.wrappedVar }).toSet()
+    val byName = available.groupBy { it.name }
+    return visible.values.mapNotNull { decl ->
+      if (decl in available) decl else byName[decl.name]?.singleOrNull()
+    }
+  }
+
+  /**
+   * The labels deciding the branch of the branching statement at [loc]. They are told apart by the
+   * statement and the full expression they evaluate, its condition: a loop's decisions carry its
+   * body as their statement (see FrontendXcfaBuilder), so a loop whose body is an `if` shares it.
+   */
+  private fun branchDecisions(
+    loc: Location,
+    statementToEdge: LinkedHashSet<Triple<CStatement, XcfaLabel, XcfaEdge>>,
+  ): List<Triple<CStatement, StmtLabel, XcfaEdge>> {
+    val branching =
+      statementToEdge
+        .map { it.first }
+        .filter {
+          it.lineNumberStart == loc.line &&
+            (loc.column == null || it.colNumberStart + 1 == loc.column)
+        }
+        .distinct()
+        .filter { it is CLoop || it is CIf }
+        .singleOrNull() ?: error("Branching not on a single iteration/branching statement.")
+    val guard = (branching as? CIf)?.guard ?: (branching as CLoop).guard
+    // a loop's decisions carry its body; the decisions of `&&` and `||` inside the condition, which
+    // evaluate the same full expression, carry neither
+    val decider = setOfNotNull(branching, (branching as? CLoop)?.body)
+    val condition =
+      guard?.fullExpression?.getOrNull()
+        ?: error("Cannot locate the condition of the branching statement at line ${loc.line}")
+    return statementToEdge.mapNotNull { (statement, label, edge) ->
+      val decision = label as? StmtLabel ?: return@mapNotNull null
+      if (
+        decision.stmt is AssumeStmt &&
+          decision.choiceType != ChoiceType.NONE &&
+          statement in decider &&
+          (decision.metadata as? CMetaData)?.fullExpression == condition
+      )
+        Triple(statement, decision, edge)
+      else null
     }
   }
 
@@ -1004,6 +1084,21 @@ private fun extractEdge(
       }
     }
   }
+}
+
+/**
+ * Keeps only the entry label of a (non-loop) statement that has one: its other labels come after
+ * the calls of its expressions, and matching them too would pass a second waypoint at the statement
+ * in the same execution of it.
+ */
+private fun Collection<Triple<CStatement, XcfaLabel, XcfaEdge>>.atStatementEntries():
+  List<Triple<CStatement, XcfaLabel, XcfaEdge>> {
+  fun XcfaLabel.isEntry() = (this as? StmtLabel)?.stmt is SkipStmt
+  val entered =
+    filter { (statement, label, _) -> statement !is CLoop && label.isEntry() }
+      .map { it.first }
+      .toSet()
+  return filter { (statement, label, _) -> statement !in entered || label.isEntry() }
 }
 
 fun <T> List<T>.safeSlice(range: IntRange): List<T> =

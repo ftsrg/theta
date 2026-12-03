@@ -49,6 +49,7 @@ import hu.bme.mit.theta.xcfa.utils.POINTER_BASE_CLASSES
 import hu.bme.mit.theta.xcfa.utils.SubObjects
 import hu.bme.mit.theta.xcfa.utils.boundPointee
 import hu.bme.mit.theta.xcfa.utils.bumpAllocate
+import hu.bme.mit.theta.xcfa.utils.cellBoundCheck
 import hu.bme.mit.theta.xcfa.utils.ensureMallocVar
 import hu.bme.mit.theta.xcfa.utils.firstAllocationRetType
 import hu.bme.mit.theta.xcfa.utils.getFlatLabels
@@ -151,8 +152,13 @@ class MallocFunctionPass(val parseContext: ParseContext) : ProcedurePass {
     val arg = invokeLabel.params[1]
     val sizeLabels =
       (if (parseContext.isCheckMemsafety)
-        listOf(
-          builder.parent.allocate(parseContext, ret, builder.memsafetyBound(parseContext, ret, arg))
+        listOfNotNull(
+          builder.parent.allocate(
+            parseContext,
+            ret,
+            builder.memsafetyBound(parseContext, ret, arg),
+          ),
+          builder.cellBoundCheck(parseContext, ret, arg),
         )
       else listOf()) + subObjects(builder, ret, arg)
     if (parseContext.memoryModel.flatAddressing()) {

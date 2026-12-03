@@ -1,0 +1,60 @@
+- entry_type: violation_sequence
+  metadata:
+    format_version: "2.2"
+    uuid: "00000000-0000-4000-8000-000000000004"
+    creation_time: "2026-12-02T12:00:00Z"
+    producer:
+      name: "Handcrafted"
+      version: "1.0"
+    task:
+      input_files:
+        - "condition-call.i"
+      input_file_hashes:
+        "condition-call.i": "0000000000000000000000000000000000000000000000000000000000000000"
+      specification: "G ! call(reach_error())"
+      data_model: "ILP32"
+      language: "C"
+  content:
+  - segment:
+    - waypoint:
+        type: assumption
+        action: follow
+        constraint:
+          value: "flag == 1"
+          format: c_expression
+        location:
+          file_name: "condition-call.i"
+          line: 15
+          column: 5
+          function: "main"
+  - segment:
+    - waypoint:
+        type: branching
+        action: follow
+        constraint:
+          value: "true"
+        location:
+          file_name: "condition-call.i"
+          line: 7
+          column: 5
+          function: "check"
+  - segment:
+    - waypoint:
+        type: branching
+        action: follow
+        constraint:
+          value: "true"
+        location:
+          file_name: "condition-call.i"
+          line: 15
+          column: 5
+          function: "main"
+  - segment:
+    - waypoint:
+        type: target
+        action: follow
+        location:
+          file_name: "condition-call.i"
+          line: 16
+          column: 9
+          function: "main"
