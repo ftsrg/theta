@@ -16,17 +16,24 @@
 package hu.bme.mit.theta.xta.dsl;
 
 import static com.google.common.base.Preconditions.checkNotNull;
+import static hu.bme.mit.theta.core.decl.Decls.Var;
+import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
 
 import java.util.Collections;
 
+import hu.bme.mit.theta.common.dsl.Env;
 import hu.bme.mit.theta.common.dsl.Scope;
 import hu.bme.mit.theta.common.dsl.Symbol;
+import hu.bme.mit.theta.core.decl.VarDecl;
+import hu.bme.mit.theta.core.type.Type;
+import hu.bme.mit.theta.core.type.inttype.IntType;
+import hu.bme.mit.theta.xta.Selection;
 import hu.bme.mit.theta.xta.dsl.gen.XtaDslParser.IteratorDeclContext;
+import hu.bme.mit.theta.xta.utils.RangeType;
 
 final class XtaIteratorSymbol implements Symbol {
 
 	private final String name;
-	@SuppressWarnings("unused")
 	private final XtaType type;
 
 	public XtaIteratorSymbol(final Scope scope, final IteratorDeclContext context) {
@@ -38,6 +45,23 @@ final class XtaIteratorSymbol implements Symbol {
 	@Override
 	public String getName() {
 		return name;
+	}
+
+	/**
+	 * Binds this iterator to a fresh integer variable in {@code env}, so that guards and updates of
+	 * the transition referring to it resolve to that variable, and returns the corresponding
+	 * selection. Must be called before the guards and updates of the transition are instantiated.
+	 */
+	@SuppressWarnings("unchecked")
+	public Selection instantiate(final Env env) {
+		final Type iteratorType = type.instantiate(env);
+		if (!(iteratorType instanceof RangeType)) {
+			throw new UnsupportedOperationException(
+					"Type of select iterator " + name + " is unsupported: " + iteratorType);
+		}
+		final RangeType range = (RangeType) iteratorType;
+		final VarDecl<IntType> varDecl = (VarDecl<IntType>) env.compute(this, s -> Var(name, Int()));
+		return Selection.create(varDecl, range.getLower(), range.getUpper());
 	}
 
 }

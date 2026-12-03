@@ -107,6 +107,12 @@ public final class XtaProcess {
 
     public Edge createEdge(final Loc source, final Loc target, final Collection<Expr<BoolType>> guards,
                            final Optional<Sync> sync, final List<Stmt> updates) {
+        return createEdge(source, target, Collections.emptyList(), guards, sync, updates);
+    }
+
+    public Edge createEdge(final Loc source, final Loc target, final List<Selection> selections,
+                           final Collection<Expr<BoolType>> guards, final Optional<Sync> sync,
+                           final List<Stmt> updates) {
         checkArgument(locs.contains(source));
         checkArgument(locs.contains(target));
 
@@ -128,7 +134,7 @@ public final class XtaProcess {
             }
         }
 
-        final Edge edge = new Edge(source, target, guards, sync, updates);
+        final Edge edge = new Edge(source, target, selections, guards, sync, updates);
         source.outEdges.add(edge);
         target.inEdges.add(edge);
 
@@ -138,6 +144,11 @@ public final class XtaProcess {
     ////
 
     private Collection<Guard> createGuards(final Collection<Expr<BoolType>> exprs) {
+        return createGuards(exprs, Collections.emptySet());
+    }
+
+    private Collection<Guard> createGuards(final Collection<Expr<BoolType>> exprs,
+                                           final Collection<VarDecl<?>> selectionVars) {
         checkNotNull(exprs);
 
         final ImmutableList.Builder<Guard> builder = ImmutableList.builder();
@@ -147,7 +158,7 @@ public final class XtaProcess {
             boolean dataExpr = false;
             boolean clockExpr = false;
             for (final VarDecl<?> varDecl : vars) {
-                if (system.getDataVars().contains(varDecl)) {
+                if (system.getDataVars().contains(varDecl) || selectionVars.contains(varDecl)) {
                     dataExpr = true;
                 } else if (system.getClockVars().contains(varDecl)) {
                     clockExpr = true;
@@ -169,7 +180,7 @@ public final class XtaProcess {
         return builder.build();
     }
 
-    private List<Update> createUpdates(final List<Stmt> stmts) {
+    private List<Update> createUpdates(final List<Stmt> stmts, final Collection<VarDecl<?>> selectionVars) {
         checkNotNull(stmts);
 
         final ImmutableList.Builder<Update> builder = ImmutableList.builder();
@@ -178,7 +189,7 @@ public final class XtaProcess {
             boolean dataStmt = false;
             boolean clockStmt = false;
             for (final VarDecl<?> varDecl : varsDecls) {
-                if (system.getDataVars().contains(varDecl)) {
+                if (system.getDataVars().contains(varDecl) || selectionVars.contains(varDecl)) {
                     dataStmt = true;
                 } else if (system.getClockVars().contains(varDecl)) {
                     clockStmt = true;
@@ -297,23 +308,28 @@ public final class XtaProcess {
     public final class Edge {
         private final Loc source;
         private final Loc target;
+        private final List<Selection> selections;
         private final Collection<Guard> guards;
         private final Optional<Sync> sync;
         private final List<Update> updates;
 
 
-        private Edge(final Loc source, final Loc target, final Collection<Expr<BoolType>> guards,
-                     final Optional<Sync> sync, final List<Stmt> updates) {
+        private Edge(final Loc source, final Loc target, final List<Selection> selections,
+                     final Collection<Expr<BoolType>> guards, final Optional<Sync> sync, final List<Stmt> updates) {
             this.source = checkNotNull(source);
             this.target = checkNotNull(target);
-            this.guards = createGuards(guards);
+            this.selections = ImmutableList.copyOf(selections);
+            final Set<VarDecl<?>> selectionVars = this.selections.stream()
+                    .map(Selection::getVarDecl).collect(Collectors.toSet());
+            this.guards = createGuards(guards, selectionVars);
             this.sync = checkNotNull(sync);
-            this.updates = createUpdates(updates);
+            this.updates = createUpdates(updates, selectionVars);
         }
-        private Edge(final Loc source, final Loc target, final Collection<Guard> guards,
-                     final Optional<Sync> sync, final Collection<Update> updates){
+        private Edge(final Loc source, final Loc target, final List<Selection> selections,
+                     final Collection<Guard> guards, final Optional<Sync> sync, final Collection<Update> updates){
             this.source = checkNotNull(source);
             this.target = checkNotNull(target);
+            this.selections = ImmutableList.copyOf(selections);
             this.guards = checkNotNull(guards);
             this.sync = checkNotNull(sync);
             checkNotNull(updates);
@@ -331,7 +347,8 @@ public final class XtaProcess {
                 if(update.isDataUpdate())
                     updateBuilder.add(update);
             }
-            return new Edge(source, target, guardBuilder.build(), sync, updateBuilder.build());
+            // selections are data-only: keep them, the data trace needs the havocs
+            return new Edge(source, target, selections, guardBuilder.build(), sync, updateBuilder.build());
         }
         public Loc getSource() {
             return source;
@@ -339,6 +356,10 @@ public final class XtaProcess {
 
         public Loc getTarget() {
             return target;
+        }
+
+        public List<Selection> getSelections() {
+            return selections;
         }
 
         public Collection<Guard> getGuards() {

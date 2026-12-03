@@ -21,6 +21,7 @@ import com.beust.jcommander.ParameterException;
 import com.google.common.base.Stopwatch;
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker;
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
+import hu.bme.mit.theta.analysis.algorithm.cegar.CegarStatistics;
 import hu.bme.mit.theta.analysis.expr.refinement.PruneStrategy;
 import hu.bme.mit.theta.analysis.unit.UnitPrec;
 import hu.bme.mit.theta.analysis.utils.ArgVisualizer;
@@ -104,6 +105,10 @@ public final class XtaCli {
 
 	@Parameter(names = "--version", description = "Display version", help = true)
 	boolean versionInfo = false;
+
+	// BenchExec's tools/theta.py appends "--property <file>" when the task has a property file.
+	@Parameter(names = "--property", description = "Property file (accepted for BenchExec compatibility and ignored; the property is the model's prop block)")
+	String propertyFile = null;
 
 	//Eager CEGAR
 	@Parameter(names = "--domain", description = "Abstract domain")
@@ -242,6 +247,28 @@ public final class XtaCli {
 		}
 	}
 
+	/**
+	 * Prints metrics of the eager CEGAR algorithm as "Identifier: value" lines, in the same format as
+	 * the combined algorithm on the lazy branch. BenchExec's tools/theta.py extracts a column from the
+	 * last line starting with the column identifier, taking the text after the first ':' (up to a '('
+	 * if present), so identifiers must not contain ':' and values must not contain '('.
+	 */
+	private void printCegarMetrics(final SafetyResult<?, ?> result) {
+		result.getStats().ifPresent(stats -> {
+			if (stats instanceof CegarStatistics cegarStats) {
+				System.out.println("Iterations: " + cegarStats.getIterations());
+				System.out.println("Algorithm time ms: " + cegarStats.getAlgorithmTimeMs());
+				System.out.println("Abstractor time ms: " + cegarStats.getAbstractorTimeMs());
+				System.out.println("Refiner time ms: " + cegarStats.getRefinerTimeMs());
+			}
+		});
+		// Final ARG, i.e., the one built in the last CEGAR iteration.
+		System.out.println("ARG size: " + result.getArg().size());
+		if (result.isUnsafe()) {
+			System.out.println("Error trace length: " + result.asUnsafe().getTrace().length());
+		}
+	}
+
 	private SafetyResult<?, ?> check(SafetyChecker<?, ?, UnitPrec> checker) throws Exception {
 		try {
 			return checker.check(UnitPrec.getInstance());
@@ -342,6 +369,7 @@ public final class XtaCli {
 			sw.stop();
 			System.out.println(status.isSafe());
 			resultPrinter(status.isSafe(), status.isUnsafe(), xta);
+			printCegarMetrics(status);
 			if (status.isUnsafe() && cexfile != null) {
 				writeCex(status.asUnsafe());
 			}

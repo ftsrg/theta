@@ -187,6 +187,7 @@ public abstract class XtaAction extends StmtAction {
 				final ImmutableList.Builder<Stmt> builder = ImmutableList.builder();
 				addClocksNonNegative(builder, getClockVars());
 				addInvariants(builder, getSourceLocs());
+				addSelections(builder, edge);
 				addGuards(builder, edge);
 				addUpdates(builder, edge);
 				addInvariants(builder, targetLocs);
@@ -201,8 +202,8 @@ public abstract class XtaAction extends StmtAction {
 
 		@Override
 		public String toString() {
-			return Utils.lispStringBuilder(getClass().getSimpleName()).body().addAll(edge.getGuards())
-					.addAll(edge.getUpdates()).toString();
+			return Utils.lispStringBuilder(getClass().getSimpleName()).body().addAll(edge.getSelections())
+					.addAll(edge.getGuards()).addAll(edge.getUpdates()).toString();
 		}
 
 	}
@@ -294,6 +295,8 @@ public abstract class XtaAction extends StmtAction {
 				final ImmutableList.Builder<Stmt> builder = ImmutableList.builder();
 				addClocksNonNegative(builder, getClockVars());
 				addInvariants(builder, getSourceLocs());
+				addSelections(builder, emitEdge);
+				addSelections(builder, recvEdge);
 				addSync(builder, emitEdge, recvEdge);
 				addGuards(builder, emitEdge);
 				addGuards(builder, recvEdge);
@@ -446,6 +449,8 @@ public abstract class XtaAction extends StmtAction {
 				final ImmutableList.Builder<Stmt> builder = ImmutableList.builder();
 				addClocksNonNegative(builder, getClockVars());
 				addInvariants(builder, getSourceLocs());
+				addSelections(builder, emitEdge);
+				recvEdges.stream().forEachOrdered(recvEdge -> addSelections(builder, recvEdge));
 				recvEdges.stream().forEachOrdered(recvEdge -> addSync(builder, emitEdge, recvEdge));
 				addGuards(builder, emitEdge);
 				recvEdges.stream().forEachOrdered(recvEdge -> addGuards(builder, recvEdge));
@@ -508,6 +513,10 @@ public abstract class XtaAction extends StmtAction {
 		final Stream<Expr<?>> emitArgs = emitEdge.getSync().get().getArgs().stream();
 		final Stream<Expr<?>> recvArgs = recvEdge.getSync().get().getArgs().stream();
 		zip(emitArgs, recvArgs, (e, r) -> Assume(Eq(e, r))).forEach(builder::add);
+	}
+
+	private static void addSelections(final ImmutableList.Builder<Stmt> builder, final Edge edge) {
+		edge.getSelections().forEach(s -> builder.addAll(s.toStmts()));
 	}
 
 	private static void addGuards(final ImmutableList.Builder<Stmt> builder, final Edge edge) {
