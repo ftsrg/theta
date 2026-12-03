@@ -55,7 +55,9 @@ import hu.bme.mit.theta.xcfa.analysis.dss.actor.violationTrace
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.CheckerFactory
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerRoster
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerSelectionStrategy
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssTreeAbstraction
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUndecidedQueryException
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.FastestCheckerSelectionStrategy
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.PriorityCheckerSelectionStrategy
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.RoundRobinCheckerSelectionStrategy
@@ -76,6 +78,7 @@ import hu.bme.mit.theta.xcfa.analysis.isInlined
 import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.cli.XcfaCli
 import hu.bme.mit.theta.xcfa.cli.params.Backend
+import hu.bme.mit.theta.xcfa.cli.params.CegarConfig
 import hu.bme.mit.theta.xcfa.cli.params.CexMonitorOptions
 import hu.bme.mit.theta.xcfa.cli.params.DssCheckerSelectionMethod
 import hu.bme.mit.theta.xcfa.cli.params.DssConfig
@@ -90,6 +93,10 @@ import hu.bme.mit.theta.xcfa.cli.params.getDefaultPredCegarConfig
 import hu.bme.mit.theta.xcfa.cli.params.toJson
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
+import hu.bme.mit.theta.xcfa.model.optimizeFurther
+import hu.bme.mit.theta.xcfa.passes.ProcedurePassManager
+import hu.bme.mit.theta.xcfa.passes.memory.DereferenceToArrayPass
+import hu.bme.mit.theta.xcfa.utils.dereferences
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -108,15 +115,32 @@ fun checkDssSupports(property: XcfaProperty) =
       "${property.verifiedProperty} (input property ${property.inputProperty})"
   }
 
+/**
+ * [xcfa] with its dereferences turned into the memory arrays of [DereferenceToArrayPass], once for
+ * the whole program and before the decomposition. The arrays are then ordinary global variables,
+ * shared by every block: the root block's init edge havocs (or zeroes) them, and every other block
+ * reads them through its precondition. Left to the block checkers, every block got arrays of its
+ * own, havoced at its entry, so its violation condition held for some memory rather than for the
+ * program's. Workers come through [getDssChecker] too, so their arrays have the same names.
+ */
+internal fun withSharedMemory(xcfa: XCFA): XCFA {
+  val converted = xcfa.optimizeFurther(ProcedurePassManager(listOf(DereferenceToArrayPass())))
+  check(converted.procedures.none { p -> p.edges.any { it.label.dereferences.isNotEmpty() } }) {
+    "DSS: dereferences left after DereferenceToArrayPass"
+  }
+  return converted
+}
+
 /** `--backend DSS`: distributed summary synthesis (`xcfa-analysis's dss/README.md`). */
 fun getDssChecker(
-  xcfa: XCFA,
+  inputXcfa: XCFA,
   mcm: MCM,
   config: XcfaConfig<*, *>,
   parseContext: ParseContext,
   logger: Logger,
 ): SafetyChecker<Proof, Cex, XcfaPrec<*>> = SafetyChecker { _ ->
   val dssConfig = config.backendConfig.specConfig as DssConfig
+  val xcfa = withSharedMemory(inputXcfa)
   checkDssSupports(config.inputConfig.property)
   val procedure =
     (if (xcfa.isInlined) xcfa.initProcedures.singleOrNull()?.first
@@ -148,21 +172,44 @@ fun getDssChecker(
   dssConfig.checkerBackends
     .firstOrNull { it !in DSS_CHECKER_BACKENDS }
     ?.let { throw IllegalArgumentException("--dss-checker-backends: $it cannot check DSS blocks") }
+  require(!dssConfig.treeExitPaths || dssConfig.treePostcondition) {
+    "--dss-tree-exit-paths refines --dss-tree-postcondition, which is not set"
+  }
+  require(
+    dssConfig.treeAbstraction == DssTreeAbstraction.CARTESIAN || dssConfig.treePostcondition
+  ) {
+    "--dss-tree-abstraction refines --dss-tree-postcondition, which is not set"
+  }
   val blockLogger = BlockAnalysisLogger(logger)
   val solver =
-    if (dssConfig.executor == DssExecutor.CONCURRENT) CONCURRENT_DSS_SOLVER else DEFAULT_DSS_SOLVER
+    dssConfig.solver
+      ?: if (dssConfig.executor == DssExecutor.CONCURRENT) CONCURRENT_DSS_SOLVER
+      else DEFAULT_DSS_SOLVER
   // The counterexample monitor's registry is global: only concurrent block checkers go without it
   val cexMonitor =
     if (dssConfig.executor == DssExecutor.CONCURRENT) CexMonitorOptions.DISABLE
     else CexMonitorOptions.CHECK
+  // GRAPH_PATHS reads every target node of the tree, a tree postcondition its paths
+  val keepProofTree =
+    dssConfig.treePostcondition ||
+      dssConfig.violationConditions == DssViolationConditions.GRAPH_PATHS
   fun checkerFor(backend: Backend): CheckerFactory {
     val blockConfig =
       if (backend == Backend.CEGAR)
-        getDefaultPredCegarConfig(solver = solver, cexMonitor = cexMonitor)
+        getDefaultPredCegarConfig(
+            dssConfig.cegarDomain.domain,
+            solver,
+            cexMonitor,
+            dssConfig.cegarRefinement,
+          )
+          .also { config ->
+            (config.backendConfig.specConfig as CegarConfig).abstractorConfig.search =
+              dssConfig.cegarSearch
+          }
       else getDefaultConfig(backend)
     return { blockXcfa: XCFA ->
       if (backend == Backend.CEGAR)
-        getCegarChecker(blockXcfa, mcm, parseContext, blockConfig, blockLogger)
+        getCegarChecker(blockXcfa, mcm, parseContext, blockConfig, blockLogger, keepProofTree)
       else adaptBoundedChecker(getBoundedChecker(blockXcfa, parseContext, blockConfig, blockLogger))
     }
   }
@@ -187,6 +234,18 @@ fun getDssChecker(
         reuseBlockPrecision = dssConfig.reuseBlockPrecision,
         checkerFallback = true,
         solverFactory = dssSolverFactory,
+        treePostcondition = dssConfig.treePostcondition,
+        treeExitPaths = dssConfig.treeExitPaths,
+        treeAbstraction = dssConfig.treeAbstraction,
+        violationConditionMode = dssConfig.violationConditions,
+        knownPathSearch = dssConfig.knownPathSearch,
+        violationMessages = dssConfig.violationMessages,
+        violationStorage = dssConfig.violationStorage,
+        startStateAtoms = dssConfig.startStateAtoms,
+        originPostcondition = dssConfig.originPostcondition,
+        preconditionHandling = dssConfig.preconditionHandling,
+        loopPredecessorIds = blockGraph.loopPredecessorIds(block),
+        newOriginFromTop = dssConfig.newOriginFromTop,
       )
       .also { behaviors[block.id] = it }
   }
@@ -207,7 +266,12 @@ fun getDssChecker(
   val dssResult =
     try {
       when (dssConfig.executor) {
-        DssExecutor.CONCURRENT -> runDssActors(blockGraph, behaviorFor = behaviorFor)
+        DssExecutor.CONCURRENT ->
+          runDssActors(
+            blockGraph,
+            behaviorFor = behaviorFor,
+            maxParallelBlocks = dssConfig.maxParallelBlocks,
+          )
         DssExecutor.SEQUENTIAL -> runDssActorsSequentially(blockGraph, behaviorFor = behaviorFor)
         DssExecutor.PROCESS ->
           runDssActorsInProcesses(
@@ -226,6 +290,7 @@ fun getDssChecker(
     } finally {
       // Block checkers register counterexample monitors globally; later CEGAR runs would see them
       MonitorCheckpoint.reset()
+      logBlockStatistics(behaviors.values, logger)
     }
 
   val witnesses =
@@ -245,12 +310,35 @@ fun getDssChecker(
             .mapNotNull { global -> global.initValue?.let { global.wrappedVar to it } }
             .toMap()
         )
-      val path = stitchViolationPath(blockGraph, witnesses, initial, dssSolverFactory, logger)
-      val trace = violationTrace(xcfa, procedure.initLoc, path.orEmpty(), initial)
+      // Without a program path the UNSAFE rests on block conditions alone, so it is not reported
+      val path =
+        stitchViolationPath(blockGraph, witnesses, initial, dssSolverFactory, logger)
+          ?: return@SafetyChecker SafetyResult.unknown()
+      val trace = violationTrace(xcfa, procedure.initLoc, path, initial)
       SafetyResult.unsafe(trace, EmptyProof.getInstance())
     }
   }
 }
+
+/** The block counters summed over every in-process block; worker processes keep their own. */
+private fun logBlockStatistics(behaviors: Collection<DssBlockBehavior>, logger: Logger) {
+  if (behaviors.isEmpty()) return
+  val totals = LinkedHashMap<String, Long>()
+  for (behavior in behaviors) {
+    for ((name, value) in behavior.statistics()) {
+      val number = value.toLongOrNull() ?: continue
+      totals.merge(name, number) { a, b -> if (name == "vcMaxAtoms") maxOf(a, b) else a + b }
+    }
+  }
+  if (totals.isEmpty()) return
+  logger.write(
+    Logger.Level.INFO,
+    "DSS block statistics: %s\n",
+    totals.entries.joinToString(" ") { "${it.key}=${it.value}" },
+  )
+}
+
+private const val STITCH_TRACE_LINES = 8
 
 private fun stitchViolationPath(
   blockGraph: BlockGraph,
@@ -263,10 +351,14 @@ private fun stitchViolationPath(
     withSolverConstructionLock { solverFactory.createSolver() }
       .use { solver -> stitchViolationPath(blockGraph, witnesses, initial, solver) }
       .also {
-        if (it == null) logger.write(Logger.Level.INFO, "DSS: no violation path to stitch\n")
+        if (it == null) logger.write(Logger.Level.RESULT, "DSS: no violation path to stitch\n")
       }
   } catch (e: Exception) {
-    logger.write(Logger.Level.INFO, "DSS: stitching the violation path failed: %s\n", e)
+    logger.write(
+      Logger.Level.RESULT,
+      "DSS: stitching the violation path failed: %s\n",
+      e.stackTraceToString().lines().take(STITCH_TRACE_LINES).joinToString("\n"),
+    )
     null
   }
 

@@ -69,9 +69,16 @@ data class DssPostConditionMessage(
     get() = postconditions.takeIf { it.isNotEmpty() }?.let { Or(it) }
 }
 
+/**
+ * A condition that [addsPath] is one more error path of its sender (`--dss-violation-messages
+ * PER_PATH`): the receiver keeps the sender's earlier ones. Otherwise it replaces them. [origin]:
+ * the edges of the path from its error to the sender's entry (`--dss-violation-storage ORIGIN`).
+ */
 data class DssViolationConditionMessage(
   override val senderId: String,
   val violationCondition: Expr<BoolType>? = null,
+  val addsPath: Boolean = false,
+  val origin: Set<String> = emptySet(),
 ) : DssMessage()
 
 data class DssExceptionMessage(override val senderId: String, val error: Throwable) : DssMessage()

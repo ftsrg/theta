@@ -20,6 +20,12 @@ import hu.bme.mit.theta.analysis.expr.refinement.*
 import hu.bme.mit.theta.analysis.pred.*
 import hu.bme.mit.theta.analysis.ptr.*
 import hu.bme.mit.theta.xcfa.analysis.*
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssOriginPostcondition
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssPreconditionHandling
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssTreeAbstraction
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationConditions
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationMessages
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssViolationStorage
 import hu.bme.mit.theta.xcfa.analysis.por.*
 import kotlinx.serialization.Serializable
 
@@ -62,6 +68,13 @@ enum class DssCheckerSelectionMethod {
   FASTEST,
 }
 
+/** The abstract domain of the `CEGAR` entries of [DssConfig.checkerBackends]. */
+enum class DssCegarDomain(val domain: Domain) {
+  PRED_CART(Domain.PRED_CART),
+  /** Boolean predicate abstraction: the abstract states may keep disjunctions. */
+  PRED_BOOL(Domain.PRED_BOOL),
+}
+
 @Serializable
 data class DssConfig(
   @Parameter(
@@ -81,15 +94,51 @@ data class DssConfig(
     description = "Which of --dss-checker-backends a block analysis starts with",
   )
   var checkerSelection: DssCheckerSelectionMethod = DssCheckerSelectionMethod.PRIORITY,
+  @Parameter(
+    names = ["--dss-cegar-domain"],
+    hidden = true,
+    description = "Abstract domain of the CEGAR block checkers: PRED_CART or PRED_BOOL",
+  )
+  var cegarDomain: DssCegarDomain = DssCegarDomain.PRED_CART,
+  @Parameter(
+    names = ["--dss-cegar-refinement"],
+    hidden = true,
+    description =
+      "Refinement of the CEGAR block checkers, as --refinement (MULTI_SEQ explores fully, so " +
+        "with --dss-violation-conditions GRAPH_PATHS a run finds all of a block's error paths)",
+  )
+  var cegarRefinement: Refinement = Refinement.SEQ_ITP,
+  @Parameter(
+    names = ["--dss-cegar-search"],
+    hidden = true,
+    description = "Search strategy of the CEGAR block checkers' abstraction, as --search",
+  )
+  var cegarSearch: Search = Search.ERR,
+  @Parameter(
+    names = ["--dss-solver"],
+    hidden = true,
+    description =
+      "Solver of the CEGAR block checkers and the DSS operators (default: Z3, or Z3:new with " +
+        "--dss-executor CONCURRENT)",
+  )
+  var solver: String? = null,
   @Parameter(names = ["--dss-executor"], description = "How the block analyses are run")
   var executor: DssExecutor = DssExecutor.SEQUENTIAL,
   @Parameter(
+    names = ["--dss-max-parallel-blocks"],
+    hidden = true,
+    description =
+      "--dss-executor CONCURRENT: at most this many block analyses run at the same time (0: no " +
+        "limit); every block keeps its own thread",
+  )
+  var maxParallelBlocks: Int = 0,
+  @Parameter(
     names = ["--dss-global-predicate-pool"],
     description = "Seed every block's initial precision with every assume condition of the program",
-    // A Boolean flag that defaults to true needs arity 1 to be turned off
+    // Takes a value, so runs that pass `--dss-global-predicate-pool false` keep working
     arity = 1,
   )
-  var globalPredicatePool: Boolean = true,
+  var globalPredicatePool: Boolean = false,
   @Parameter(
     names = ["--dss-reset-precision"],
     description =
@@ -102,6 +151,113 @@ data class DssConfig(
       "Also start every CEGAR block analysis with the predicates of the block's earlier analyses",
   )
   var reuseBlockPrecision: Boolean = false,
+  @Parameter(
+    names = ["--dss-start-state-atoms"],
+    hidden = true,
+    description =
+      "Add the atoms of a block run's start state (its precondition) to the run's precision. " +
+        "CPAchecker adds none: with false, --dss-reset-precision and no " +
+        "--dss-global-predicate-pool, every run starts from the empty precision as there",
+    arity = 1,
+  )
+  var startStateAtoms: Boolean = true,
+  @Parameter(
+    names = ["--dss-tree-postcondition"],
+    hidden = true,
+    description =
+      "Compute a CEGAR block's postcondition from the paths of its reachability tree, abstracted " +
+        "onto the block's predicates once at the exit, instead of from the abstract exit states",
+  )
+  var treePostcondition: Boolean = false,
+  @Parameter(
+    names = ["--dss-tree-exit-paths"],
+    hidden = true,
+    description =
+      "With --dss-tree-postcondition, every exit node of the tree keeps its own exact path, also " +
+        "when it covers or is covered by another exit node, so paths meeting at the block's exit " +
+        "are not abstracted there",
+  )
+  var treeExitPaths: Boolean = false,
+  @Parameter(
+    names = ["--dss-tree-abstraction"],
+    hidden = true,
+    description =
+      "With --dss-tree-postcondition, how an exit path is abstracted onto the block's predicates: " +
+        "CARTESIAN (each predicate or its negation) or BOOLEAN (a disjunction of predicate cubes)",
+  )
+  var treeAbstraction: DssTreeAbstraction = DssTreeAbstraction.CARTESIAN,
+  @Parameter(
+    names = ["--dss-violation-conditions"],
+    hidden = true,
+    description =
+      "How a block builds the violation conditions it sends: ALL_PATHS (one exact condition over " +
+        "all of its paths; blocks with a cycle use PATHS) or PATHS (one per error path found, " +
+        "accumulated, as CPAchecker's paper version) or GRAPH_PATHS (PATHS with one condition " +
+        "per feasible target of a CEGAR block checker's reachability graph)",
+  )
+  var violationConditions: DssViolationConditions = DssViolationConditions.ALL_PATHS,
+  @Parameter(
+    names = ["--dss-known-path-search"],
+    hidden = true,
+    description =
+      "With per-path violation conditions, rerun a block whose run found only known error paths " +
+        "with those paths excluded, to find another one. CPAchecker has no such search; without " +
+        "it, a block whose runs keep finding refuted paths sends nothing new, so its other error " +
+        "paths can be missed (a SAFE verdict may be unsound)",
+    arity = 1,
+  )
+  var knownPathSearch: Boolean = true,
+  @Parameter(
+    names = ["--dss-violation-messages"],
+    hidden = true,
+    description =
+      "How blocks with per-path violation conditions send them: DISJUNCTION (one message with " +
+        "every path found so far, which replaces the sender's earlier one) or PER_PATH (one " +
+        "message per new path, which the predecessor adds to the earlier ones and analyzes " +
+        "alone, as CPAchecker does)",
+  )
+  var violationMessages: DssViolationMessages = DssViolationMessages.DISJUNCTION,
+  @Parameter(
+    names = ["--dss-violation-storage"],
+    hidden = true,
+    description =
+      "Which received violation conditions a block keeps: SENDER (per sender; a new " +
+        "precondition is analyzed under all of them at once) or ORIGIN (as CPAchecker: by the " +
+        "edges of each condition's path, skipping one whose path includes a kept one's; a new " +
+        "precondition reruns the block under each). ORIGIN needs " +
+        "--dss-violation-messages PER_PATH and --dss-violation-conditions PATHS or GRAPH_PATHS",
+  )
+  var violationStorage: DssViolationStorage = DssViolationStorage.SENDER,
+  @Parameter(
+    names = ["--dss-origin-postcondition"],
+    hidden = true,
+    description =
+      "With --dss-violation-storage ORIGIN, the run a new precondition's postcondition comes " +
+        "from: KEPT_CONDITIONS (under all kept violation conditions) or NO_CONDITIONS (without " +
+        "them, as CPAchecker; needs --dss-reset-precision, without which loops do not converge)",
+  )
+  var originPostcondition: DssOriginPostcondition = DssOriginPostcondition.KEPT_CONDITIONS,
+  @Parameter(
+    names = ["--dss-precondition-handling"],
+    hidden = true,
+    description =
+      "When a block reruns on a new precondition: THETA (the union of its states changed; runs " +
+        "from every stored one, and from top while a predecessor is silent) or CPACHECKER (it " +
+        "does not imply the sender's stored one; loop predecessors are forgotten when the rest " +
+        "change; runs from the stored ones once every predecessor has sent and every loop " +
+        "predecessor is stable, from top before). CPACHECKER needs " +
+        "--dss-violation-storage ORIGIN",
+  )
+  var preconditionHandling: DssPreconditionHandling = DssPreconditionHandling.THETA,
+  @Parameter(
+    names = ["--dss-new-origin-from-top"],
+    hidden = true,
+    description =
+      "With --dss-violation-storage ORIGIN, a violation condition with a new origin, in a block " +
+        "with predecessors in its loop, is analyzed from top for the violation conditions it " +
+        "sends, as CPAchecker's seenPrefixes",
+  )
+  var newOriginFromTop: Boolean = false,
   @Parameter(names = ["--dss-worker-port"], hidden = true) var workerPort: Int = 0,
   @Parameter(names = ["--dss-worker-index"], hidden = true) var workerIndex: Int = 0,
   @Parameter(names = ["--dss-worker-blocks"], hidden = true)
@@ -113,12 +269,16 @@ fun getDefaultPredCegarConfig(
   domain: Domain = Domain.PRED_CART,
   solver: String? = null,
   cexMonitor: CexMonitorOptions = CexMonitorOptions.DISABLE,
+  refinement: Refinement = Refinement.SEQ_ITP,
 ): XcfaConfig<SpecFrontendConfig, SpecBackendConfig> {
   val config = XcfaConfig<SpecFrontendConfig, SpecBackendConfig>()
   config.backendConfig.createSpecConfig()
   val cegarConfig = config.backendConfig.specConfig as CegarConfig
   cegarConfig.abstractorConfig.domain = domain
-  cegarConfig.cexMonitor = cexMonitor
+  cegarConfig.refinerConfig.refinement = refinement
+  // The counterexample monitor is not implemented for MULTI_SEQ
+  cegarConfig.cexMonitor =
+    if (refinement == Refinement.MULTI_SEQ) CexMonitorOptions.DISABLE else cexMonitor
   if (solver != null) {
     cegarConfig.abstractorConfig.abstractionSolver = solver
     cegarConfig.refinerConfig.refinementSolver = solver

@@ -25,4 +25,38 @@ interface DssBlockBehavior {
   fun onViolationCondition(message: DssViolationConditionMessage): Collection<DssMessage>
 
   fun witness(): DssBlockWitness? = null
+
+  /** Counters for the block's `STATISTIC` message. */
+  fun statistics(): Map<String, String> = emptyMap()
+}
+
+/** The counters of a [PredicateBlockBehavior]. */
+class DssBlockStatistics {
+  var analyses = 0
+  var violationConditionsReceived = 0
+  var violationConditionsSent = 0
+  var violationConditionsKept = 0
+  var newOriginRuns = 0
+  var largestViolationCondition = 0
+  var treePostconditions = 0
+  var treePostconditionFailures = 0
+  var graphPaths = 0
+  var graphPathsInfeasible = 0
+  var pathInstances = 0
+
+  fun toMap(): Map<String, String> =
+    linkedMapOf(
+        "analyses" to analyses,
+        "vcReceived" to violationConditionsReceived,
+        "vcSent" to violationConditionsSent,
+        "vcKept" to violationConditionsKept,
+        "newOriginRuns" to newOriginRuns,
+        "vcMaxAtoms" to largestViolationCondition,
+        "treePost" to treePostconditions,
+        "treePostFailed" to treePostconditionFailures,
+        "graphPaths" to graphPaths,
+        "graphPathsInfeasible" to graphPathsInfeasible,
+        "pathInstances" to pathInstances,
+      )
+      .mapValues { it.value.toString() }
 }

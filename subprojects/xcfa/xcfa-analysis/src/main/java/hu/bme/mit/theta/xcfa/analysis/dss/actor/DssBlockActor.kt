@@ -36,7 +36,7 @@ class DssBlockActor(
       DssMessageType.EXCEPTION,
       DssMessageType.RESULT -> {
         shutdown = true
-        listOf(DssStatisticsMessage(id))
+        listOf(DssStatisticsMessage(id, behavior.statistics()))
       }
       DssMessageType.STATISTIC -> emptyList()
     }
@@ -69,14 +69,19 @@ class DssBlockActor(
     }
   }
 
-  fun start(): Boolean =
-    try {
+  fun start(): Boolean {
+    // Like processOneMessage: a capped initial analysis may wait for a permit without looking idle
+    connection.active.add(id)
+    return try {
       broadcast(behavior.initialMessages())
       true
     } catch (e: Throwable) { // CPAchecker catches `Exception | Error` here, too
       connection.broadcaster.broadcastToAll(DssExceptionMessage(id, e))
       false
+    } finally {
+      connection.active.remove(id)
     }
+  }
 
   override fun run() {
     if (!start()) return
