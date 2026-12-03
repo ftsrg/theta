@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.solver.smtlib.solver;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.core.decl.ConstDecl;
 import hu.bme.mit.theta.core.model.Valuation;
 import hu.bme.mit.theta.core.type.Expr;
@@ -66,6 +67,7 @@ public abstract class SmtLibItpSolver<T extends SmtLibItpMarker> implements ItpS
 		this.declarationStack = new StackImpl<>();
 
 		init();
+		Instr.inc("z3.solvers");
 	}
 
 	@Override
@@ -82,6 +84,12 @@ public abstract class SmtLibItpSolver<T extends SmtLibItpMarker> implements ItpS
 	@SuppressWarnings("unchecked")
 	@Override
 	public void add(final ItpMarker marker, final Expr<BoolType> assertion) {
+		try (var p = Instr.phase("z3.add")) {
+			addInstr(marker, assertion);
+		}
+	}
+
+	private void addInstr(final ItpMarker marker, final Expr<BoolType> assertion) {
 		checkNotNull(marker);
 		checkNotNull(assertion);
 		checkNotNull((T) marker);
@@ -105,6 +113,20 @@ public abstract class SmtLibItpSolver<T extends SmtLibItpMarker> implements ItpS
 
 	@Override
 	public SolverStatus check() {
+		final Instr.Phase phase = Instr.phase("z3.check");
+		final SolverStatus result;
+		try {
+			result = checkInstr();
+		} finally {
+			phase.close();
+		}
+		// Formula sizes are not measured on the SMT-LIB backend.
+		Instr.recordCheck(phase, result == SolverStatus.SAT ? Instr.CheckResult.SAT : Instr.CheckResult.UNSAT,
+				assertions.toCollection().size(), 0, -1);
+		return result;
+	}
+
+	private SolverStatus checkInstr() {
 		solverBinary.issueCommand("(check-sat)");
 		var res = parseResponse(solverBinary.readResponse());
 		if (res.isError()) {
@@ -127,6 +149,12 @@ public abstract class SmtLibItpSolver<T extends SmtLibItpMarker> implements ItpS
 
 	@Override
 	public void push() {
+		try (var p = Instr.phase("z3.push")) {
+			pushInstr();
+		}
+	}
+
+	private void pushInstr() {
 		markers.push();
 		for (final var marker : markers) {
 			marker.push();
@@ -138,6 +166,12 @@ public abstract class SmtLibItpSolver<T extends SmtLibItpMarker> implements ItpS
 
 	@Override
 	public void pop(final int n) {
+		try (var p = Instr.phase("z3.pop")) {
+			popInstr(n);
+		}
+	}
+
+	private void popInstr(final int n) {
 		markers.pop(n);
 		for (final var marker : markers) {
 			marker.pop(n);
@@ -173,6 +207,12 @@ public abstract class SmtLibItpSolver<T extends SmtLibItpMarker> implements ItpS
 	}
 
 	private Valuation extractModel() {
+		try (var p = Instr.phase("z3.model")) {
+			return extractModelInstr();
+		}
+	}
+
+	private Valuation extractModelInstr() {
 		assert status == SolverStatus.SAT;
 		assert model == null;
 
@@ -213,11 +253,7 @@ public abstract class SmtLibItpSolver<T extends SmtLibItpMarker> implements ItpS
 	}
 
 	protected final void issueGeneralCommand(String command) {
-		solverBinary.issueCommand(command);
-		var res = parseResponse(solverBinary.readResponse());
-		if (res.isError()) {
-			throw new SmtLibSolverException(res.getReason());
-		}
+		solverBinary.issueGeneralCommand(command);
 	}
 
 	protected final GeneralResponse parseResponse(final String response) {

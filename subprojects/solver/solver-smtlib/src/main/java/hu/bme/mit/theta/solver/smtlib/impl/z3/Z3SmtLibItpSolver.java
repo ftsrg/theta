@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.solver.smtlib.impl.z3;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.common.Tuple2;
 import hu.bme.mit.theta.core.decl.ConstDecl;
 import hu.bme.mit.theta.core.type.Expr;
@@ -124,6 +125,12 @@ public final class Z3SmtLibItpSolver extends SmtLibItpSolver<Z3SmtLibItpMarker> 
 
     @Override
     public Interpolant getInterpolant(final ItpPattern pattern) {
+        try (var p = Instr.phase("z3.itp")) {
+            return getInterpolantInstr(pattern);
+        }
+    }
+
+    private Interpolant getInterpolantInstr(final ItpPattern pattern) {
         checkState(getStatus() == SolverStatus.UNSAT, "Cannot get interpolant if status is not UNSAT.");
         checkArgument(pattern instanceof SmtLibItpPattern);
         @SuppressWarnings("unchecked")

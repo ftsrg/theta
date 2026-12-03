@@ -19,6 +19,7 @@ package hu.bme.mit.theta.solver.smtlib.impl.generic;
 import com.zaxxer.nuprocess.NuAbstractProcessHandler;
 import com.zaxxer.nuprocess.NuProcess;
 import com.zaxxer.nuprocess.NuProcessBuilder;
+import hu.bme.mit.theta.solver.smtlib.solver.SmtLibSolverException;
 import hu.bme.mit.theta.solver.smtlib.solver.binary.SmtLibSolverBinary;
 import hu.bme.mit.theta.solver.smtlib.solver.binary.SmtLibSolverBinaryException;
 
@@ -62,8 +63,38 @@ public final class GenericSmtLibSolverBinary implements SmtLibSolverBinary {
 		solverProcess.wantWrite();
 	}
 
+	// Number of commands issued by issueGeneralCommand whose response has not been read yet.
+	private int pendingGeneralResponses = 0;
+	// Bound on the above, so that an error does not go unnoticed for long.
+	private static final int MAX_PENDING_GENERAL_RESPONSES = 256;
+
+	@Override
+	public void issueGeneralCommand(final String command) {
+		issueCommand(command);
+		pendingGeneralResponses++;
+		if (pendingGeneralResponses >= MAX_PENDING_GENERAL_RESPONSES) {
+			readPendingGeneralResponses();
+		}
+	}
+
+	private void readPendingGeneralResponses() {
+		while (pendingGeneralResponses > 0) {
+			pendingGeneralResponses--;
+			final String response = readRawResponse();
+			if (response.startsWith("(error")) {
+				pendingGeneralResponses = 0;
+				throw new SmtLibSolverException(response);
+			}
+		}
+	}
+
 	@Override
 	public String readResponse() {
+		readPendingGeneralResponses();
+		return readRawResponse();
+	}
+
+	private String readRawResponse() {
 		checkState(solverProcess.isRunning());
 		try {
 			return processHandler.read().trim();
@@ -100,14 +131,29 @@ public final class GenericSmtLibSolverBinary implements SmtLibSolverBinary {
 			return outputQueue.remove();
 		}
 
+		// Part of the input that did not fit into the buffer of the last write.
+		private byte[] unwritten = null;
+		private int unwrittenOffset = 0;
+
 		@Override
 		public synchronized boolean onStdinReady(final ByteBuffer buffer) {
-			while (!inputQueue.isEmpty()) {
-				buffer.put(inputQueue.remove().getBytes(StandardCharsets.US_ASCII));
-				buffer.put("\n".getBytes(StandardCharsets.US_ASCII));
+			while (buffer.hasRemaining()) {
+				if (unwritten == null) {
+					if (inputQueue.isEmpty()) {
+						break;
+					}
+					unwritten = (inputQueue.remove() + "\n").getBytes(StandardCharsets.US_ASCII);
+					unwrittenOffset = 0;
+				}
+				final int length = Math.min(buffer.remaining(), unwritten.length - unwrittenOffset);
+				buffer.put(unwritten, unwrittenOffset, length);
+				unwrittenOffset += length;
+				if (unwrittenOffset == unwritten.length) {
+					unwritten = null;
+				}
 			}
 			buffer.flip();
-			return false;
+			return unwritten != null || !inputQueue.isEmpty();
 		}
 
 		@Override
@@ -179,7 +225,9 @@ public final class GenericSmtLibSolverBinary implements SmtLibSolverBinary {
 						status = ReadProcessor.ReadStatus.PARENTHESES;
 					} else if (c == ';') {
 						status = ReadProcessor.ReadStatus.COMMENT;
-					} else if (Character.isAlphabetic(c)) {
+					} else if (!Character.isWhitespace(c)) {
+						// Any other character starts a one-line response. Not only letters: an interpolant can be a
+						// single symbol such as _x$1_2.
 						sb.append(c);
 						status = ReadProcessor.ReadStatus.LINE;
 					}

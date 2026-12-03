@@ -1,5 +1,6 @@
 package hu.bme.mit.theta.solver.smtlib.solver;
 
+import hu.bme.mit.theta.common.instr.Instr;
 import hu.bme.mit.theta.core.decl.ConstDecl;
 import hu.bme.mit.theta.core.model.Valuation;
 import hu.bme.mit.theta.core.type.Expr;
@@ -69,10 +70,17 @@ public class SmtLibSolver implements UCSolver, Solver {
 		declarationStack = new StackImpl<>();
 
 		init();
+		Instr.inc("z3.solvers");
 	}
 
 	@Override
 	public void add(Expr<BoolType> assertion) {
+		try (var p = Instr.phase("z3.add")) {
+			addInstr(assertion);
+		}
+	}
+
+	private void addInstr(Expr<BoolType> assertion) {
 		final var consts = ExprUtils.getConstants(assertion);
 		consts.removeAll(declarationStack.toCollection());
 		declarationStack.add(consts);
@@ -100,6 +108,12 @@ public class SmtLibSolver implements UCSolver, Solver {
 
 	@Override
 	public void track(Expr<BoolType> assertion) {
+		try (var p = Instr.phase("z3.add")) {
+			trackInstr(assertion);
+		}
+	}
+
+	private void trackInstr(Expr<BoolType> assertion) {
 		final var consts = ExprUtils.getConstants(assertion);
 		consts.removeAll(declarationStack.toCollection());
 		declarationStack.add(consts);
@@ -117,6 +131,20 @@ public class SmtLibSolver implements UCSolver, Solver {
 
 	@Override
 	public SolverStatus check() {
+		final Instr.Phase phase = Instr.phase("z3.check");
+		final SolverStatus result;
+		try {
+			result = checkInstr();
+		} finally {
+			phase.close();
+		}
+		// Formula sizes are not measured on the SMT-LIB backend.
+		Instr.recordCheck(phase, result == SolverStatus.SAT ? Instr.CheckResult.SAT : Instr.CheckResult.UNSAT,
+				assertions.toCollection().size(), 0, -1);
+		return result;
+	}
+
+	private SolverStatus checkInstr() {
 		solverBinary.issueCommand("(check-sat)");
 		var res = parseResponse(solverBinary.readResponse());
 		if (res.isError()) {
@@ -139,6 +167,12 @@ public class SmtLibSolver implements UCSolver, Solver {
 
 	@Override
 	public void push() {
+		try (var p = Instr.phase("z3.push")) {
+			pushInstr();
+		}
+	}
+
+	private void pushInstr() {
 		assertions.push();
 		declarationStack.push();
 		issueGeneralCommand("(push 1)");
@@ -146,6 +180,12 @@ public class SmtLibSolver implements UCSolver, Solver {
 
 	@Override
 	public void pop(int n) {
+		try (var p = Instr.phase("z3.pop")) {
+			popInstr(n);
+		}
+	}
+
+	private void popInstr(int n) {
 		assertions.pop(n);
 		declarationStack.pop(n);
 		issueGeneralCommand("(pop 1)");
@@ -177,6 +217,12 @@ public class SmtLibSolver implements UCSolver, Solver {
 	}
 
 	private Valuation extractModel() {
+		try (var p = Instr.phase("z3.model")) {
+			return extractModelInstr();
+		}
+	}
+
+	private Valuation extractModelInstr() {
 		assert status == SolverStatus.SAT;
 		assert model == null;
 
@@ -204,6 +250,12 @@ public class SmtLibSolver implements UCSolver, Solver {
 	}
 
 	private Collection<Expr<BoolType>> extractUnsatCore() {
+		try (var p = Instr.phase("z3.core")) {
+			return extractUnsatCoreInstr();
+		}
+	}
+
+	private Collection<Expr<BoolType>> extractUnsatCoreInstr() {
 		assert status == SolverStatus.UNSAT;
 		assert unsatCore == null;
 
@@ -256,11 +308,7 @@ public class SmtLibSolver implements UCSolver, Solver {
 	}
 
 	protected final void issueGeneralCommand(String command) {
-		solverBinary.issueCommand(command);
-		var res = parseResponse(solverBinary.readResponse());
-		if (res.isError()) {
-			throw new SmtLibSolverException(res.getReason());
-		}
+		solverBinary.issueGeneralCommand(command);
 	}
 
 	protected final GeneralResponse parseResponse(final String response) {

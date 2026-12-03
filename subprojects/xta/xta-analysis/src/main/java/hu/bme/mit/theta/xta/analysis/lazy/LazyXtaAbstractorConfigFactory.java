@@ -47,6 +47,13 @@ public final class LazyXtaAbstractorConfigFactory {
     public static <DConcr extends State, CConcr extends State, DAbstr extends State, CAbstr extends State, DPrec extends Prec, CPrec extends Prec>
     LazyXtaAbstractorConfig<Prod2State<DConcr, CConcr>, Prod2State<DAbstr, CAbstr>, Prod2Prec<DPrec, CPrec>>
     create(final XtaSystem system, final DataStrategy2 dataStrategy, final ClockStrategy clockStrategy, final SearchStrategy searchStrategy, final ExprMeetStrategy meetStrategy) {
+        return create(system, dataStrategy, clockStrategy, searchStrategy, meetStrategy, Z3SolverFactory.getInstance());
+    }
+
+    public static <DConcr extends State, CConcr extends State, DAbstr extends State, CAbstr extends State, DPrec extends Prec, CPrec extends Prec>
+    LazyXtaAbstractorConfig<Prod2State<DConcr, CConcr>, Prod2State<DAbstr, CAbstr>, Prod2Prec<DPrec, CPrec>>
+    create(final XtaSystem system, final DataStrategy2 dataStrategy, final ClockStrategy clockStrategy, final SearchStrategy searchStrategy, final ExprMeetStrategy meetStrategy,
+           final SolverFactory solverFactory) {
 
         if (dataStrategy.getConcrDom() == DataStrategy2.ConcrDom.EXPL) {
             // Explicit concrete states need deterministic actions: the lazy blocking
@@ -56,7 +63,7 @@ public final class LazyXtaAbstractorConfigFactory {
             system.unfoldSelections();
         }
         final Factory<DConcr, CConcr, DAbstr, CAbstr, DPrec, CPrec>
-                factory = new Factory<>(system, dataStrategy, clockStrategy, searchStrategy, meetStrategy);
+                factory = new Factory<>(system, dataStrategy, clockStrategy, searchStrategy, meetStrategy, solverFactory);
         return factory.create();
     }
 
@@ -76,13 +83,14 @@ public final class LazyXtaAbstractorConfigFactory {
         private final SolverFactory solverFactory;
 
         public Factory(final XtaSystem system, final DataStrategy2 dataStrategy, final ClockStrategy clockStrategy,
-                       final SearchStrategy searchStrategy, final ExprMeetStrategy meetStrategy){
+                       final SearchStrategy searchStrategy, final ExprMeetStrategy meetStrategy,
+                       final SolverFactory solverFactory){
             this.system = system;
             this.dataStrategy = dataStrategy;
             this.clockStrategy = clockStrategy;
             this.searchStrategy = searchStrategy;
             this.meetStrategy = meetStrategy;
-            solverFactory = Z3SolverFactory.getInstance();
+            this.solverFactory = solverFactory;
         }
 
         public final LazyXtaAbstractorConfig<Prod2State<DConcr, CConcr>, Prod2State<DAbstr, CAbstr>, Prod2Prec<DPrec, CPrec>> create() {

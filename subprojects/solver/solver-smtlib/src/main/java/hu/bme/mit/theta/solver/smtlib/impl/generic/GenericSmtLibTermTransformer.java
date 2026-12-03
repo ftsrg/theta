@@ -583,7 +583,7 @@ public class GenericSmtLibTermTransformer implements SmtLibTermTransformer {
 				} else if (symbolTable.definesSymbol(value)) {
 					return symbolTable.getConst(value).getRef();
 				} else {
-					throw new UnsupportedOperationException();
+					throw new UnsupportedOperationException("Unknown symbol in solver output: " + value);
 				}
 		}
 	}

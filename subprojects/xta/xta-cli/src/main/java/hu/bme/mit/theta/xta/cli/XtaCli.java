@@ -45,6 +45,10 @@ import hu.bme.mit.theta.common.table.BasicTableWriter;
 import hu.bme.mit.theta.common.table.TableWriter;
 import hu.bme.mit.theta.common.visualization.Graph;
 import hu.bme.mit.theta.common.visualization.writer.GraphvizWriter;
+import hu.bme.mit.theta.common.OsHelper;
+import hu.bme.mit.theta.solver.SolverFactory;
+import hu.bme.mit.theta.solver.SolverManager;
+import hu.bme.mit.theta.solver.smtlib.SmtLibSolverManager;
 import hu.bme.mit.theta.solver.z3.Z3SolverFactory;
 import hu.bme.mit.theta.xta.XtaSystem;
 import hu.bme.mit.theta.xta.analysis.XtaAction;
@@ -139,6 +143,14 @@ public final class XtaCli {
 	@Parameter(names = "--property", description = "Property file (accepted for BenchExec compatibility and ignored; the property is the model's prop block)")
 	String propertyFile = null;
 
+	/// Solver
+
+	@Parameter(names = "--solver", description = "The SMT solver to use, in the format <solver_name>:<solver_version> (see theta-smtlib-cli.jar). \"Z3\" is the bundled legacy Z3 (4.5.0) used through its Java API; e.g. \"z3:4.15.0\" is an installed Z3 used through SMT-LIB.")
+	String solver = "Z3";
+
+	@Parameter(names = "--home", description = "The path of the solver registry")
+	String home = SmtLibSolverManager.HOME.toAbsolutePath().toString();
+
 	/// Instrumentation (see hu.bme.mit.theta.common.instr.Instr)
 
 	@Parameter(names = "--instr", arity = 1, description = "Fine-grained instrumentation: phase times, solver calls, formula sizes")
@@ -199,9 +211,15 @@ public final class XtaCli {
 			try (var ph = Instr.phase("parse")) {
 				system = loadModel();
 			}
+			final SolverFactory solverFactory = resolveSolverFactory();
 			switch (algorithm) {
-				case LAZY -> runLazy(system);
-				case EXPERIMENTAL_COMBINED -> runCombined(system);
+				case LAZY -> runLazy(system, solverFactory);
+				case EXPERIMENTAL_COMBINED -> runCombined(system, solverFactory);
+			}
+			try {
+				SolverManager.closeAll(); // terminates the solver processes of the SMT-LIB backend
+			} catch (final Exception ex) {
+				System.err.println("Could not close the solvers: " + ex.getMessage());
 			}
 			Instr.finish();
 		} catch (final Throwable ex) {
@@ -225,12 +243,24 @@ public final class XtaCli {
 		Instr.start(cfg);
 	}
 
-	private void runLazy(final XtaSystem system) {
+	private SolverFactory resolveSolverFactory() throws Exception {
+		if (solver.equals("Z3")) {
+			// The default is used exactly as before the --solver option: no solver manager, which would keep every
+			// solver instance alive until the end of the run.
+			return Z3SolverFactory.getInstance();
+		}
+		if (OsHelper.getOs().equals(OsHelper.OperatingSystem.LINUX)) {
+			SolverManager.registerSolverManager(SmtLibSolverManager.create(java.nio.file.Path.of(home), NullLogger.getInstance()));
+		}
+		return SolverManager.resolveSolverFactory(solver);
+	}
+
+	private void runLazy(final XtaSystem system, final SolverFactory solverFactory) {
 		final LazyXtaAbstractorConfig<?, ?, ?> abstractor;
 		try (var ph = Instr.phase("build")) {
 			abstractor = LazyXtaAbstractorConfigFactory.create(
 				system, new DataStrategy2(concrDataDom, abstrDataDom, dataItpStrategy),
-				clockStrategy, searchStrategy, exprMeetStrategy
+				clockStrategy, searchStrategy, exprMeetStrategy, solverFactory
 			);
 		}
 		final long startNs = System.nanoTime();
@@ -256,7 +286,7 @@ public final class XtaCli {
 		}
 	}
 
-	private void runCombined(final XtaSystem system) {
+	private void runCombined(final XtaSystem system, final SolverFactory solverFactory) {
 		// set up Arg-Cex check
 		if (noArgCexCheck) {
 			ArgCexCheckHandler.instance.setArgCexCheck(false, false);
@@ -271,7 +301,7 @@ public final class XtaCli {
 		final CombinedLazyCegarXtaCheckerConfig<?, ?, ?, ?, ?, ?> config;
 		try (var ph = Instr.phase("build")) {
 			config = CombinedLazyCegarXtaCheckerConfigFactory
-				.create(system, NullLogger.getInstance(), Z3SolverFactory.getInstance())
+				.create(system, NullLogger.getInstance(), solverFactory)
 				.dataDomain(dataDomain)
 				.maxEnum(maxEnum)
 				.predSplit(predSplit)

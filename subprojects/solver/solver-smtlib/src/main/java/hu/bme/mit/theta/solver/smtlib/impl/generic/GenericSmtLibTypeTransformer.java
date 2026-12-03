@@ -9,6 +9,7 @@ import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.core.type.bvtype.BvType;
 import hu.bme.mit.theta.core.type.fptype.FpType;
 import hu.bme.mit.theta.core.type.inttype.IntType;
+import hu.bme.mit.theta.core.type.rangetype.RangeType;
 import hu.bme.mit.theta.core.type.rattype.RatType;
 import hu.bme.mit.theta.solver.smtlib.solver.transformer.SmtLibTransformationManager;
 import hu.bme.mit.theta.solver.smtlib.solver.transformer.SmtLibTypeTransformer;
@@ -32,6 +33,7 @@ public class GenericSmtLibTypeTransformer implements SmtLibTypeTransformer {
         table = DispatchTable.<String>builder()
                 .addCase(BoolType.class, this::boolType)
                 .addCase(IntType.class, this::intType)
+                .addCase(RangeType.class, this::intType) // a bounded Int; the bounds are asserted separately
                 .addCase(RatType.class, this::ratType)
                 .addCase(BvType.class, this::bvType)
                 .addCase(FpType.class, this::fpType)
