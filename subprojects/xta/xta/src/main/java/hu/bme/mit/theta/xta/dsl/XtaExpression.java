@@ -47,7 +47,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -469,21 +468,18 @@ final class XtaExpression {
                 final Stream<Expr<BoolType>> opStream = ctx.fOps.stream()
                         .map(op -> cast(op.accept(this), Bool()));
                 final List<Expr<BoolType>> ops = opStream.collect(toList());
-                final Expr<BoolType> opsHead = ops.get(0);
-                final List<Expr<BoolType>> opsTail =ops.subList(1, ops.size());
-                return createImplyExpression(opsHead, opsTail, BoolExprs::Imply);
-            }
-        }
-
-
-        private Expr<BoolType> createImplyExpression(Expr<BoolType> opsHead, List<Expr<BoolType>> opsTail, BiFunction<Expr<BoolType>, Expr<BoolType>, Expr<BoolType>> f) {
-            if (opsTail.isEmpty()){
-                return opsHead;
-            }else{
-                final Expr<BoolType> newOpsHead = opsTail.get(0);
-                final List<Expr<BoolType>> newOpsTail = opsTail.subList(1, opsTail.size());
-
-                return f.apply(opsHead,createImplyExpression(newOpsHead, newOpsTail, f));
+                // 'or' and 'imply' share one precedence level and are left-associative (as in UPPAAL),
+                // so fold left, picking the connective from the operator actually written.
+                Expr<BoolType> result = ops.get(0);
+                for (int i = 0; i < ctx.fOpers.size(); i++) {
+                    final Expr<BoolType> rightOp = ops.get(i + 1);
+                    if (ctx.fOpers.get(i).textImplyOp() != null) {
+                        result = BoolExprs.Imply(result, rightOp);
+                    } else {
+                        result = Or(result, rightOp);
+                    }
+                }
+                return result;
             }
         }
 
