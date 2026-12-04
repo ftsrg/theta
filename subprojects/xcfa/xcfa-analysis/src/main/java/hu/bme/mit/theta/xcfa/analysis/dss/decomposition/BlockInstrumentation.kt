@@ -138,7 +138,13 @@ fun instrumentBlocks(
   check(locations.groupBy { it.name }.values.all { it.size == 1 }) {
     "DSS: instrumented location names are not unique"
   }
-  check(vars.groupBy { it.name }.values.all { it.size == 1 }) {
+  // Only the added names: the program may already have equal names (the frontend's per-procedure
+  // counters, after inlining)
+  val addedNames = vars.filter { it !in procedure.vars }.map { it.name }
+  check(
+    addedNames.size == addedNames.toSet().size &&
+      addedNames.none { name -> procedure.vars.any { it.name == name } }
+  ) {
     "DSS: instrumented variable names are not unique"
   }
   edges.forEach {
