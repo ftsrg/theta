@@ -137,6 +137,12 @@ class FrontendXcfaBuilder(
    */
   val alreadyHandledStatements: MutableSet<CStatement> = LinkedHashSet()
 
+  /**
+   * Nonzero while building a `for` loop's increment: its labels carry the `for` statement's
+   * position but run at the end of each iteration, so they must not be exported as its start.
+   */
+  private var inForIncrement = 0
+
   private fun getLoc(
     builder: XcfaProcedureBuilder,
     name: String?,
@@ -327,7 +333,7 @@ class FrontendXcfaBuilder(
       sourceText = source.sourceText,
       astNodes = listOf(source),
       functionName = source.functionName.takeIf { it != "" },
-      notStatementStart = alreadyHandledStatements.contains(source),
+      notStatementStart = inForIncrement > 0 || alreadyHandledStatements.contains(source),
       fullExpression = fullExprSource.fullExpression.orElse(null),
     )
 
@@ -2709,8 +2715,13 @@ class FrontendXcfaBuilder(
     xcfaEdge = XcfaEdge(lastBody, startIncrement, metadata = EmptyMetaData)
     builder.addEdge(xcfaEdge)
     if (increment != null) {
+      inForIncrement++
       val lastIncrement =
-        increment.accept(this, ParamPack(builder, startIncrement, null, null, returnLoc))
+        try {
+          increment.accept(this, ParamPack(builder, startIncrement, null, null, returnLoc))
+        } finally {
+          inForIncrement--
+        }
       xcfaEdge = XcfaEdge(lastIncrement, lastInit, metadata = EmptyMetaData)
       builder.addEdge(xcfaEdge)
     } else {
