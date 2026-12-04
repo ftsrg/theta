@@ -220,6 +220,129 @@ class MinCutDecompositionTest {
     )
   }
 
+  /** init -> h, h -> b -> c -> h, h -> final: setup and a single loop. */
+  private fun initAndLoopProcedure(): XcfaProcedure =
+    xcfa("init-and-loop") {
+        procedure("main") {
+          "x" type Int()
+          (init to "h") { "x" assign "0" }
+          ("h" to "b") { assume("(< x 10)") }
+          ("b" to "c") { "x" assign "(+ x 1)" }
+          ("c" to "h") { nop() }
+          ("h" to final) { assume("(>= x 10)") }
+        }
+      }
+      .procedures
+      .single()
+
+  /** init -> a, then two diamonds a..m and m..n, then n -> final: `a` is cheap, `m` balanced. */
+  private fun twoDiamondProcedure(): XcfaProcedure =
+    xcfa("two-diamonds") {
+        procedure("main") {
+          "x" type Int()
+          (init to "a") { "x" assign "0" }
+          ("a" to "b1") { assume("(< x 1)") }
+          ("a" to "b2") { assume("(>= x 1)") }
+          ("b1" to "m") { "x" assign "(+ x 1)" }
+          ("b2" to "m") { "x" assign "(+ x 2)" }
+          ("m" to "c1") { assume("(< x 3)") }
+          ("m" to "c2") { assume("(>= x 3)") }
+          ("c1" to "n") { "x" assign "(+ x 1)" }
+          ("c2" to "n") { "x" assign "(+ x 2)" }
+          ("n" to final) { nop() }
+        }
+      }
+      .procedures
+      .single()
+
+  @Test
+  fun `a single cut of a loop program is at the loop head, two cuts split the loop body`() {
+    val procedure = initAndLoopProcedure()
+
+    val two = MinCutDecomposition(blockCount = 2).cut(procedure)
+    two.assertCovers(procedure)
+    assertEquals(listOf("h"), two.cutLocations.map { it.name })
+    assertEquals(2, two.sizes().min())
+
+    val three = MinCutDecomposition(blockCount = 3).cut(procedure)
+    three.assertCovers(procedure)
+    assertEquals(setOf("h", "b"), three.cutLocations.map { it.name }.toSet())
+    assertEquals(3, three.blockGraph.blocks.size)
+    assertEquals(1, three.blockGraph.getStatistics().cyclicSccs)
+  }
+
+  @Test
+  fun `a minimal share takes a dearer cut when the cheapest one is lopsided`() {
+    val procedure = twoDiamondProcedure()
+
+    val cheapest = MinCutDecomposition().cut(procedure)
+    assertEquals(listOf("a"), cheapest.cutLocations.map { it.name })
+    assertEquals(1, cheapest.cutEdges.size)
+
+    val balanced = MinCutDecomposition(minShare = 0.25).cut(procedure)
+    balanced.assertCovers(procedure)
+    assertEquals(listOf("m"), balanced.cutLocations.map { it.name })
+    assertEquals(2, balanced.cutEdges.size)
+    assertEquals(listOf(5, 5), balanced.sizes())
+
+    // No cut of the loop program reaches half, so its cheapest cut stays
+    val loop = initAndLoopProcedure()
+    assertEquals(
+      MinCutDecomposition().cut(loop).cutLocations,
+      MinCutDecomposition(minShare = 0.5).cut(loop).cutLocations,
+    )
+  }
+
+  @Test
+  fun `a cut with a too small block leaves the procedure a single block`() {
+    val procedure = twoDiamondProcedure()
+
+    val kept = MinCutDecomposition(minBlockSize = 2).cut(procedure)
+    assertEquals(2, kept.blockGraph.blocks.size)
+    assertEquals(null, kept.singleBlockReason)
+
+    val single = MinCutDecomposition(minBlockSize = 3).cut(procedure)
+    assertEquals(1, single.blockGraph.blocks.size)
+    assertEquals(procedure.edges, single.blockGraph.blocks.single().edges)
+    assertTrue(single.singleBlockReason!!.contains("under 3"), single.singleBlockReason)
+    assertTrue(single.describe()[0].contains("kept as a single block"), single.describe()[0])
+
+    // With a share the balanced cut is found first, and it is large enough
+    assertEquals(
+      2,
+      MinCutDecomposition(minShare = 0.25, minBlockSize = 3).cut(procedure).blockGraph.blocks.size,
+    )
+  }
+
+  @Test
+  fun `measured by labels, a cut balances the statements instead of the locations`() {
+    val procedure =
+      xcfa("heavy-start") {
+          procedure("main") {
+            "x" type Int()
+            (init to "a") {
+              "x" assign "0"
+              "x" assign "1"
+              "x" assign "2"
+              "x" assign "3"
+            }
+            ("a" to "b") { "x" assign "4" }
+            ("b" to "c") { "x" assign "5" }
+            ("c" to final) { nop() }
+          }
+        }
+        .procedures
+        .single()
+
+    val byLocations = MinCutDecomposition().cut(procedure)
+    assertEquals(listOf("b"), byLocations.cutLocations.map { it.name })
+
+    val byLabels = MinCutDecomposition(sizeMeasure = CutSizeMeasure.LABELS).cut(procedure)
+    byLabels.assertCovers(procedure)
+    assertEquals(listOf("a"), byLabels.cutLocations.map { it.name })
+    assertEquals(listOf(4, 3), byLabels.cutBlocks.map(CutSizeMeasure.LABELS::of))
+  }
+
   @Test
   fun `a search stopped at its budget still returns a valid cut`() {
     val procedure = chainProcedure()
@@ -229,5 +352,95 @@ class MinCutDecompositionTest {
     cut.assertCovers(procedure)
     assertFalse(cut.exhaustive)
     assertEquals(2, cut.blockGraph.blocks.size)
+  }
+
+  /** Checks before, inside and after a loop, all failing into one location before the error. */
+  private fun checkedLoop() =
+    xcfa("checked-loop") {
+        procedure("main") {
+          "x" type Int()
+          (init to "check1") { havoc("x") }
+          ("check1" to "fail") { assume("(< x 0)") }
+          ("check1" to "pre") { assume("(>= x 0)") }
+          ("pre" to "loophead") { "x" assign "(+ x 1)" }
+          ("loophead" to "body") { assume("(< x 9)") }
+          ("body" to "fail") { assume("(= x 5)") }
+          ("body" to "loophead") { "x" assign "(+ x 1)" }
+          ("loophead" to "after") { assume("(>= x 9)") }
+          ("after" to "fail") { assume("(> x 9)") }
+          ("after" to final) { assume("(<= x 9)") }
+          ("fail" to err) { nop() }
+        }
+      }
+      .procedures
+      .single()
+
+  @Test
+  fun `with internal error edges, checks on both sides of the cut do not forbid it`() {
+    val procedure = checkedLoop()
+    val cut =
+      MinCutDecomposition(
+          blockCount = 3,
+          loopHandling = CutLoopHandling.FORBID,
+          internalErrorEdges = true,
+        )
+        .cut(procedure)
+    val graph = cut.blockGraph
+    graph.checkConsistency()
+
+    assertEquals(null, cut.fallbackReason)
+    assertTrue(graph.blocks.size >= 2) { cut.describe().toString() }
+    assertTrue(cut.cutLocations.none { it.name == "fail" || it.error })
+    assertTrue(graph.blocks.none { it.id in it.successorIds })
+    // the loop stays in one block, and every block with a failing check holds the error
+    val loop = graph.blocks.filter { block -> block.edges.any { it.source.name == "body" } }
+    assertEquals(1, loop.size)
+    assertTrue(loop.single().edges.any { it.source.name == "body" && it.target.name == "loophead" })
+    for (block in graph.blocks) {
+      if (block.edges.any { it.target.name == "fail" }) assertTrue(block.locations.any { it.error })
+    }
+    val covered = graph.blocks.flatMapTo(hashSetOf()) { it.edges }
+    assertTrue(procedure.edges.all { it in covered })
+  }
+
+  @Test
+  fun `without internal error edges, the shared error part forbids such a cut`() {
+    val procedure = checkedLoop()
+    val withErrors =
+      MinCutDecomposition(
+          blockCount = 3,
+          loopHandling = CutLoopHandling.FORBID,
+          internalErrorEdges = true,
+        )
+        .cut(procedure)
+    val plain =
+      MinCutDecomposition(blockCount = 3, loopHandling = CutLoopHandling.FORBID).cut(procedure)
+    // the plain cut can only end a block at the error part, never between two checks
+    assertTrue(withErrors.cutLocations.toSet() != plain.cutLocations.toSet()) {
+      "${withErrors.describe()} vs ${plain.describe()}"
+    }
+  }
+
+  @Test
+  fun `with internal error edges, a search out of budget cuts along the spine`() {
+    val procedure = checkedLoop()
+    val cut =
+      MinCutDecomposition(
+          blockCount = 3,
+          loopHandling = CutLoopHandling.FORBID,
+          searchBudget = 1,
+          internalErrorEdges = true,
+        )
+        .cut(procedure)
+    val graph = cut.blockGraph
+    graph.checkConsistency()
+
+    assertEquals(3, graph.blocks.size) { cut.describe().toString() }
+    assertTrue(cut.cutLocations.none { it.name in setOf("loophead", "body", "fail") || it.error })
+    // a chain: one root, every block has at most one successor, no cycle
+    assertEquals(1, graph.blocks.count { it.isRoot })
+    assertTrue(graph.blocks.all { it.successorIds.size <= 1 && it.id !in it.successorIds })
+    val loop = graph.blocks.single { block -> block.edges.any { it.source.name == "body" } }
+    assertTrue(loop.edges.any { it.source.name == "body" && it.target.name == "loophead" })
   }
 }

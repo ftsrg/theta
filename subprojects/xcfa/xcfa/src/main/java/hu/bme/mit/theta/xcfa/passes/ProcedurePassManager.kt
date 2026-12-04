@@ -177,7 +177,6 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
       ),
       EliminateSelfLoops(),
     ),
-    listOf(StaticCoiPass(property)),
     // ahead of the memsafety and overflow guards, so the accesses it spells out are checked, and
     // after the passes that rebuild expressions, which would lose its one-guard-per-region marks
     listOf(MemoryFunctionsPass(parseContext, uniqueWarningLogger)),
@@ -185,8 +184,14 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
       // before the memsafety/overflow guards, so those see cells constrained to their C type
       NarrowCellRangePass(parseContext),
       // handling remaining function calls
-      MemsafetyPass(property, parseContext),
-      NoSideEffectPass(parseContext),
+      MemsafetyPass(
+        property,
+        parseContext,
+        if (property.deferredMemsafety) MemsafetyPass.Stage.PREPARE else MemsafetyPass.Stage.WHOLE,
+      ),
+      // a deferred memsafety check still needs the `free` calls (see
+      // XcfaProperty.instrumentPerBlock)
+      NoSideEffectPass(parseContext, keepFree = property.deferredMemsafety),
       LbePass(parseContext),
       NormalizePass(), // needed after lbe, TODO
       DeterministicPass(), // needed after lbe, TODO
@@ -205,19 +210,33 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
         SimplifyExprsPass(parseContext, property),
       )
     } ?: emptyList(),
-    listOf(OverflowDetectionPass(property, parseContext)),
+    // With deferred instrumentation, the backend runs the passes from here up to the memory-model
+    // ones on each part of the program (DSS: on each block, after the decomposition), in this order
+    listOfNotNull(
+      OverflowDetectionPass(property, parseContext).takeUnless { property.deferredInstrumentation }
+    ),
     // last of the passes consuming specific calls: everything left is havoced here
-    listOf(UnresolvedInvokeToHavocPass(parseContext, uniqueWarningLogger)),
+    listOfNotNull(
+      UnresolvedInvokeToHavocPass(parseContext, uniqueWarningLogger).takeUnless {
+        property.deferredInstrumentation
+      }
+    ),
+    // after every pass that adds checks (memsafety, overflow): before them, the ghost writes and
+    // accesses only those checks read look unobserved, and removing them changes the verdict
+    listOfNotNull(StaticCoiPass(property).takeUnless { property.deferredInstrumentation }),
     listOf(AmbiguousMutexPass(parseContext)),
     // the memory-model passes, downstream of everything that creates or rewrites a dereference
-    listOf(FlatMemoryPass(parseContext)),
-    listOf(ByteMemoryPass(parseContext)),
+    listOfNotNull(FlatMemoryPass(parseContext).takeUnless { property.deferredInstrumentation }),
+    listOfNotNull(ByteMemoryPass(parseContext).takeUnless { property.deferredInstrumentation }),
     listOf(InlinedProcedureRemovalPass()),
     listOf(SimplifyExprsPass(parseContext, property)),
-    listOf(
+    listOfNotNull(
       // Final cleanup
       SimplifyExprsPass(parseContext, property),
-      UnusedVarPass(uniqueWarningLogger, property, parseContext),
+      // like the COI, it would drop the ghost and memory writes only the deferred checks read
+      UnusedVarPass(uniqueWarningLogger, property, parseContext).takeUnless {
+        property.deferredMemsafety
+      },
       EmptyEdgeRemovalPass(),
       UnusedLocRemovalPass(),
     ),

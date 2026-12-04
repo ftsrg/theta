@@ -83,7 +83,9 @@ private constructor(
   ) {
 
   /**
-   * [blockEncoding]: one transition per block instead of per edge (see [BlockEncoding]).
+   * [blockEncoding]: one transition per block instead of per edge (see [BlockEncoding]); with
+   * [blockEncodingKeepsExits], the states at dead ends survive it too, and a trace lists every
+   * original edge of a block (a DSS block reads both).
    *
    * [quantifiedInvariants]: existentially quantify out-of-scope variables in invariants
    */
@@ -95,13 +97,14 @@ private constructor(
     initValues: Boolean = false,
     blockEncoding: Boolean = false,
     quantifiedInvariants: Boolean = false,
+    blockEncodingKeepsExits: Boolean = false,
   ) : this(
     model,
     property,
     parseContext,
     initValues,
     if (blockEncoding && property.verifiedProperty == ERROR_LOCATION && onlyLocalLabels(model))
-      BlockEncoding(parseContext)
+      BlockEncoding(parseContext, keepExits = blockEncodingKeepsExits)
     else null,
     quantifiedInvariants,
   )
@@ -110,6 +113,7 @@ private constructor(
   private val edgeVar = Decls.Var("__edge_", intType)
   private lateinit var locations: List<XcfaLocation>
   private lateinit var edges: List<XcfaEdge>
+  private lateinit var initLoc: XcfaLocation
 
   override val monolithicExpr: MonolithicExpr
     get() {
@@ -122,6 +126,7 @@ private constructor(
       // Initialize location var, location and edge mappings
       locations = proc.locs.toList()
       edges = proc.edges.toList()
+      initLoc = proc.initLoc
       val locationMap = locations.mapIndexed { index, location -> location to index }.toMap()
       val edgeMap = edges.mapIndexed { index, edge -> edge to index }.toMap()
       locVar = Decls.Var("__loc_", intType)
@@ -272,32 +277,52 @@ private constructor(
   override fun traceToModelTrace(
     trace: Trace<ExplState, ExprAction>
   ): Trace<XcfaState<PtrState<ExplState>>, XcfaAction> {
-    return HintedTrace.of(
-      trace.states.map(this::valToState),
-      trace.states.drop(1).map(this::valToAction),
-      trace.states,
-    )
+    if (blocks?.keepExits != true) {
+      return HintedTrace.of(
+        trace.states.map(this::valToState),
+        trace.states.drop(1).map(this::valToAction),
+        trace.states,
+      )
+    }
+    // One action per original edge; the inner locations of a block get its post state
+    val procedure = model.initProcedures.first().first.name
+    val states = mutableListOf(valToState(trace.states.first()))
+    val actions = mutableListOf<XcfaAction>()
+    val hints = mutableListOf(trace.states.first())
+    for (valuation in trace.states.drop(1)) {
+      val edge = edges[valuation.toMap().entries.first { it.key.name == "__edge_" }.value.value]
+      val path = blocks.expandEdges(procedure, edge, valuation)
+      for (original in path) {
+        actions += XcfaAction(pid = 0, edge = original)
+        states += valToState(valuation, original.target)
+        hints += valuation
+      }
+    }
+    return HintedTrace.of(states, actions, hints)
   }
 
+  /**
+   * A reachable state's edge variable holds an incoming edge of its location (-1 initially), so an
+   * invariant over it is split into one disjunct per such edge.
+   */
   override fun proofToModelProof(proof: InvariantProof): LocationInvariants {
     if (proof is TransitionInvariantProof) return transitionProofToModelProof(proof)
+    val invariant = proof.getInvariant()
+    val overEdge = edgeVar in ExprUtils.getVars(invariant)
+    val edgeValues = edgeValues()
     return LocationInvariants(
       locations
         .mapIndexed { index, location ->
-          Pair(
-            location,
-            listOf(
-              PredState.of(
-                exported(
-                  location,
-                  ExprUtils.simplify(
-                    proof.getInvariant(),
-                    ImmutableValuation.builder().put(locVar, smtInt(index)).build(),
-                  ),
-                )
-              )
-            ),
-          )
+          val edgeIndices = if (!overEdge) listOf(null) else edgeValues.getValue(location)
+          val atLocation =
+            Or(
+              edgeIndices.map { edge ->
+                val valuation = ImmutableValuation.builder().put(locVar, smtInt(index))
+                if (edge != null) valuation.put(edgeVar, smtInt(edge))
+                ExprUtils.simplify(invariant, valuation.build())
+              }
+            )
+          Pair(location, listOf(PredState.of(exported(location, ExprUtils.simplify(atLocation)))))
         }
         .toMap()
     )
@@ -317,12 +342,11 @@ private constructor(
     }
     val prevLocVar = proof.anyPrev.getValue(locVar)
     val prevEdgeVar = proof.anyPrev.getValue(edgeVar)
+    val edgeValues = edgeValues()
     return LocationInvariants(
       locations
         .mapIndexed { index, location ->
-          val edgeIndices =
-            location.incomingEdges.map(edges::indexOf) +
-              if (location.initial) listOf(-1) else listOf()
+          val edgeIndices = edgeValues.getValue(location)
           val invariant =
             Or(
               edgeIndices.flatMap { edge ->
@@ -347,6 +371,17 @@ private constructor(
   }
 
   /**
+   * The values the edge variable can take at each location, as the encoding assigns them: the
+   * indices of the edges into it, and -1 at the initial location (whatever its `initial` flag).
+   */
+  private fun edgeValues(): Map<XcfaLocation, List<Int>> {
+    val incoming = edges.indices.groupBy { edges[it].target }
+    return locations.associateWith {
+      incoming[it].orEmpty() + if (it == initLoc) listOf(-1) else listOf()
+    }
+  }
+
+  /**
    * A choice variable of the block encoding is no program variable: such an invariant is dropped.
    */
   private fun withoutChoices(invariant: Expr<BoolType>): Expr<BoolType> =
@@ -364,11 +399,11 @@ private constructor(
       else -> invariant
     }
 
-  fun valToState(valuation: Valuation): XcfaState<PtrState<ExplState>> {
+  fun valToState(valuation: Valuation, at: XcfaLocation? = null): XcfaState<PtrState<ExplState>> {
     val valMap = valuation.toMap()
     return XcfaState(
       model,
-      locations[(valMap[valMap.keys.first { it.name == "__loc_" }])!!.value],
+      at ?: locations[(valMap[valMap.keys.first { it.name == "__loc_" }])!!.value],
       PtrState(
         ExplState.of(
           ImmutableValuation.from(

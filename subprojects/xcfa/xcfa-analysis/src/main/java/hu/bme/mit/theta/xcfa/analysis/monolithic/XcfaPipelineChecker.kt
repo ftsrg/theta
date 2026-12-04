@@ -57,6 +57,7 @@ constructor(
   initValues: Boolean = false,
   blockEncoding: Boolean = false,
   quantifiedInvariants: Boolean = false,
+  blockEncodingKeepsExits: Boolean = false,
 ) :
   FormalismPipelineChecker<
     XCFA,
@@ -91,6 +92,7 @@ constructor(
         initValues,
         blockEncoding,
         quantifiedInvariants,
+        blockEncodingKeepsExits,
       )
     },
     MEPipelineCheckerConstructorArguments(checkerFactory, passes, logger = logger),

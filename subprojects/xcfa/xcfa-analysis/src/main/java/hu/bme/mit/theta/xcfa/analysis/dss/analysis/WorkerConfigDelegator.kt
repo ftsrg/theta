@@ -32,6 +32,12 @@ typealias XcfaChecker =
 
 typealias CheckerFactory = (XCFA) -> XcfaChecker
 
+/**
+ * A block may not terminate from its start states. Without a condition to send back for it, DSS
+ * reports an unknown verdict.
+ */
+class DssUnprovenTerminationException(message: String) : RuntimeException(message)
+
 /** Concurrent native solver construction crashed, so it is serialized; checks run in parallel. */
 private val solverConstructionLock = Any()
 

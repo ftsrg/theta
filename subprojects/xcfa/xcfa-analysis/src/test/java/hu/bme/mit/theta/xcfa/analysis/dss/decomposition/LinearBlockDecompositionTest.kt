@@ -349,4 +349,66 @@ class LinearBlockDecompositionTest {
     assertTrue(last.successorIds.isEmpty())
     assertTrue(last.finalLocation.final)
   }
+
+  private fun checkedChain() =
+    xcfa("checked-chain") {
+        procedure("main") {
+          "x" type Int()
+          (init to "check1") { havoc("x") }
+          ("check1" to "fail") { assume("(< x 0)") }
+          ("check1" to "check2") { assume("(>= x 0)") }
+          ("check2" to "fail") { assume("(> x 9)") }
+          ("check2" to "loophead") { assume("(<= x 9)") }
+          ("loophead" to "body") { assume("(< x 9)") }
+          ("body" to "fail") { assume("(= x 5)") }
+          ("body" to "loophead") { "x" assign "(+ x 1)" }
+          ("loophead" to final) { assume("(>= x 9)") }
+          ("fail" to err) { nop() }
+        }
+      }
+      .procedures
+      .single()
+
+  @Test
+  fun `with internal error edges, failing checks end no block`() {
+    val procedure = checkedChain()
+    val errorPart = setOf("fail", procedure.errorLoc.get().name)
+    assertEquals(
+      errorPart,
+      LinearBlockDecomposition.errorOnlyLocations(procedure).map { it.name }.toSet(),
+    )
+
+    val plain = LinearBlockDecomposition().decompose(procedure)
+    val internal = LinearBlockDecomposition(internalErrorEdges = true).decompose(procedure)
+    internal.checkConsistency()
+
+    // Without: the checks and the error-only part are block boundaries
+    assertTrue(plain.blocks.any { it.finalLocation.name == "check1" })
+    // With: init..loophead, the loop body, and the loop exit; no block ends in the error part
+    assertEquals(3, internal.blocks.size)
+    assertTrue(internal.blocks.none { it.finalLocation.name in errorPart })
+    val root = internal.root
+    assertEquals("loophead", root.finalLocation.name)
+    assertTrue(root.locations.map { it.name }.containsAll(errorPart))
+    val body = internal.blocks.single { it.initialLocation == it.finalLocation }
+    assertTrue(body.edges.any { it.source.name == "body" && it.target.name == "fail" })
+    // Every edge into the error part belongs to some block
+    val covered = internal.blocks.flatMapTo(hashSetOf()) { it.edges }
+    assertTrue(procedure.edges.all { it in covered })
+  }
+
+  @Test
+  fun `with internal error edges, the loop collapses into a block with one exit`() {
+    val procedure = checkedChain()
+    val linear = LinearBlockDecomposition(internalErrorEdges = true)
+    val blockGraph =
+      AcyclicMergeDecomposition(targetBlockCount = 8, linearDecomposition = linear)
+        .decompose(procedure)
+    blockGraph.checkConsistency()
+
+    assertTrue(blockGraph.blocks.none { it.id in it.successorIds })
+    val loop = blockGraph.blocks.single { block -> block.locations.any { it.name == "body" } }
+    assertTrue(loop.finalLocation.final || loop.successorIds.isNotEmpty())
+    assertTrue(loop.locations.any { it.error })
+  }
 }
