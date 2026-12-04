@@ -130,12 +130,17 @@ class GraphPathViolationTest {
       procedure,
       block,
       roster(refinement, keepProofTree),
-      // The program's assumptions as predicates would refute the spurious path abstractly
-      useGlobalPredicatePool = false,
-      violationConditionMode = mode,
-      knownPathSearch = knownPathSearch,
-      violationMessages = violationMessages,
-      violationStorage = violationStorage,
+      DssBlockOptions(
+        // The program's assumptions as predicates would refute the spurious path abstractly
+        precision = DssPrecisionOptions(globalPredicatePool = false),
+        violations =
+          DssViolationOptions(
+            conditions = mode,
+            knownPathSearch = knownPathSearch,
+            messages = violationMessages,
+            storage = violationStorage,
+          ),
+      ),
     )
   }
 
@@ -287,10 +292,15 @@ class GraphPathViolationTest {
         twoErrors.procedures.single(),
         SingleBlockDecomposition.decompose(twoErrors.procedures.single()).root,
         roster(Refinement.MULTI_SEQ, true),
-        violationConditionMode = DssViolationConditions.PATHS,
-        violationMessages = DssViolationMessages.PER_PATH,
-        violationStorage = DssViolationStorage.ORIGIN,
-        originPostcondition = DssOriginPostcondition.NO_CONDITIONS,
+        DssBlockOptions(
+          violations =
+            DssViolationOptions(
+              conditions = DssViolationConditions.PATHS,
+              messages = DssViolationMessages.PER_PATH,
+              storage = DssViolationStorage.ORIGIN,
+              originPostcondition = DssOriginPostcondition.NO_CONDITIONS,
+            )
+        ),
       )
     }
   }
@@ -307,11 +317,16 @@ class GraphPathViolationTest {
         procedure,
         block,
         roster(Refinement.SEQ_ITP, false),
-        useGlobalPredicatePool = false,
-        violationConditionMode = DssViolationConditions.PATHS,
-        violationMessages = DssViolationMessages.PER_PATH,
-        violationStorage = DssViolationStorage.ORIGIN,
-        preconditionHandling = DssPreconditionHandling.CPACHECKER,
+        DssBlockOptions(
+          precision = DssPrecisionOptions(globalPredicatePool = false),
+          violations =
+            DssViolationOptions(
+              conditions = DssViolationConditions.PATHS,
+              messages = DssViolationMessages.PER_PATH,
+              storage = DssViolationStorage.ORIGIN,
+            ),
+          preconditionHandling = DssPreconditionHandling.CPACHECKER,
+        ),
       )
     fun analyses() = behavior.statistics().getValue("analyses").toInt()
     behavior.onViolationCondition(
@@ -345,11 +360,16 @@ class GraphPathViolationTest {
         procedure,
         block,
         roster(Refinement.MULTI_SEQ, true),
-        useGlobalPredicatePool = false,
-        violationConditionMode = DssViolationConditions.GRAPH_PATHS,
-        violationMessages = DssViolationMessages.PER_PATH,
-        violationStorage = DssViolationStorage.ORIGIN,
-        preconditionHandling = DssPreconditionHandling.CPACHECKER,
+        DssBlockOptions(
+          precision = DssPrecisionOptions(globalPredicatePool = false),
+          violations =
+            DssViolationOptions(
+              conditions = DssViolationConditions.GRAPH_PATHS,
+              messages = DssViolationMessages.PER_PATH,
+              storage = DssViolationStorage.ORIGIN,
+            ),
+          preconditionHandling = DssPreconditionHandling.CPACHECKER,
+        ),
         loopPredecessorIds = setOf("loop"),
       )
     behavior.onPostCondition(DssPostConditionMessage("entry", And(Gt(x, Int(-1)), Lt(x, Int(1)))))
@@ -379,8 +399,10 @@ class GraphPathViolationTest {
           twoErrors.procedures.single(),
           SingleBlockDecomposition.decompose(twoErrors.procedures.single()).root,
           roster(Refinement.MULTI_SEQ, true),
-          preconditionHandling = handling,
-          newOriginFromTop = fromTop,
+          DssBlockOptions(
+            preconditionHandling = handling,
+            violations = DssViolationOptions(newOriginFromTop = fromTop),
+          ),
         )
       }
     }

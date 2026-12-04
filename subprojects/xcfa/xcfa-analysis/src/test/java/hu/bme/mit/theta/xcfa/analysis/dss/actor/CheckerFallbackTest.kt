@@ -103,8 +103,7 @@ class CheckerFallbackTest {
         procedure,
         SingleBlockDecomposition.decompose(procedure).blocks.single(),
         roster,
-        checkerFallback = checkerFallback,
-        cutOnTimeout = cutOnTimeout,
+        DssBlockOptions(checkerFallback = checkerFallback, cutOnTimeout = cutOnTimeout),
       )
     }
 
@@ -142,7 +141,7 @@ class CheckerFallbackTest {
           procedure,
           SingleBlockDecomposition.decompose(procedure).blocks.single(),
           DssCheckerRoster(listOf(targetsKept)),
-          trackSummaries = true,
+          DssBlockOptions(trackSummaries = true),
         )
       }
     assertThrows(IllegalStateException::class.java) { block.analyzePrecondition() }

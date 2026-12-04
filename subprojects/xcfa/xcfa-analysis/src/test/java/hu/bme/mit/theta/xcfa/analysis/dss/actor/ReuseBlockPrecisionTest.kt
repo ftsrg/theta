@@ -124,8 +124,13 @@ class ReuseBlockPrecisionTest {
         procedure,
         SingleBlockDecomposition.decompose(procedure).blocks.single(),
         recordingRoster(recorded, domain),
-        useGlobalPredicatePool = false,
-        reuseBlockPrecision = reuseBlockPrecision,
+        DssBlockOptions(
+          precision =
+            DssPrecisionOptions(
+              globalPredicatePool = false,
+              reuseBlockPrecision = reuseBlockPrecision,
+            )
+        ),
       )
     behavior.runInitialAnalysis()
     behavior.runInitialAnalysis()

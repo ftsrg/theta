@@ -518,10 +518,15 @@ class DssVerdictTest {
             procedure,
             block,
             roster,
-            useGlobalPredicatePool,
-            generalizationGas = generalizationGas,
-            generalizers = generalizers,
-            generalizerCombination = combination,
+            DssBlockOptions(
+              precision = DssPrecisionOptions(globalPredicatePool = useGlobalPredicatePool),
+              generalization =
+                DssGeneralizationOptions(
+                  gas = generalizationGas,
+                  generalizers = generalizers,
+                  combination = combination,
+                ),
+            ),
           )
         },
       )
@@ -701,7 +706,13 @@ class DssVerdictTest {
     val roster = DssCheckerRoster(listOf { x -> cegarChecker(x) })
     val tracked = direction != Direction.BACKWARD
     fun behaviors(program: XCFA, programProcedure: XcfaProcedure) = { block: Block ->
-      PredicateBlockBehavior(program, programProcedure, block, roster, trackSummaries = tracked)
+      PredicateBlockBehavior(
+        program,
+        programProcedure,
+        block,
+        roster,
+        DssBlockOptions(trackSummaries = tracked),
+      )
     }
     return assertTimeoutPreemptively<DssRun>(END_TO_END_TIMEOUT) {
       if (direction == Direction.BACKWARD) {

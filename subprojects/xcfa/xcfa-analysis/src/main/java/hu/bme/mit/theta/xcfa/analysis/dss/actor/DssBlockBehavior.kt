@@ -76,7 +76,7 @@ class DssBlockStatistics {
         "vcSent" to violationConditionsSent,
         "vcKept" to violationConditionsKept,
         "newOriginRuns" to newOriginRuns,
-        "vcMaxAtoms" to largestViolationCondition,
+        VC_MAX_ATOMS to largestViolationCondition,
         "probes" to probes,
         "probesRefuted" to probesRefuted,
         "probesFailed" to probesFailed,
@@ -92,4 +92,23 @@ class DssBlockStatistics {
         "pathInstances" to pathInstances,
       )
       .mapValues { it.value.toString() }
+
+  companion object {
+    private const val VC_MAX_ATOMS = "vcMaxAtoms"
+
+    /** The counters that are a maximum, not a count: they are combined by `max`, not summed. */
+    private val MAXIMA = setOf(VC_MAX_ATOMS)
+
+    /** The counters of several blocks (from [toMap], or a worker process's), combined. */
+    fun combine(blocks: Collection<Map<String, String>>): Map<String, Long> {
+      val totals = LinkedHashMap<String, Long>()
+      for (block in blocks) {
+        for ((name, value) in block) {
+          val number = value.toLongOrNull() ?: continue
+          totals.merge(name, number) { a, b -> if (name in MAXIMA) maxOf(a, b) else a + b }
+        }
+      }
+      return totals
+    }
+  }
 }

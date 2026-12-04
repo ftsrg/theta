@@ -47,6 +47,22 @@ fun Throwable.isDssBudgetExceeded(): Boolean =
   generateSequence(this) { it.cause }.any { it is DssBudgetExceededException }
 
 /**
+ * Whether [this] steers the run rather than reports a failure: an interrupt, a budget overrun or a
+ * cut request must reach the scheduler as it is, never become a result or a checker failure.
+ */
+fun Throwable.isDssControlFlow(): Boolean =
+  this is InterruptedException || this is DssBlockCutRequest || isDssBudgetExceeded()
+
+/** [action], or [onFailure] of what it threw, unless that [isDssControlFlow]. */
+inline fun <T> recoverDssFailure(onFailure: (Exception) -> T, action: () -> T): T =
+  try {
+    action()
+  } catch (e: Exception) {
+    if (e.isDssControlFlow()) throw e
+    onFailure(e)
+  }
+
+/**
  * The deadline of the block analysis on this thread, enforced in solver calls:
  * [DeadlineSolverManager] solvers refuse new calls after it, and a watchdog interrupts running
  * ones. Any exception that leaves an expired deadline counts as an overrun, not as a checker

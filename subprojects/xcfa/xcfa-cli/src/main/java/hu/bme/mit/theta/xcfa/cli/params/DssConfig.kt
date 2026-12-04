@@ -508,6 +508,15 @@ data class DssConfig(
   )
   var quantifiedPredicates: DssQuantifiedPredicates = DssQuantifiedPredicates.KEEP,
   @Parameter(
+    names = ["--dss-quantified-exclusions"],
+    hidden = true,
+    description =
+      "A known error path whose condition cannot be freed of auxiliary variables is excluded by " +
+        "an existentially quantified formula instead of by its instances (needs a solver that " +
+        "takes quantifiers, e.g. Z3)",
+  )
+  var quantifiedExclusions: Boolean = false,
+  @Parameter(
     names = ["--dss-nonlinear-solver"],
     description =
       "Solver used in place of --dss-solver for a program with nonlinear integer arithmetic and " +

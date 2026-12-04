@@ -103,8 +103,9 @@ class ViolationProbeTest {
         procedure,
         graph.root,
         roster,
-        generalizationGas = gas,
-        generalizers = generalizers,
+        DssBlockOptions(
+          generalization = DssGeneralizationOptions(gas = gas, generalizers = generalizers)
+        ),
       )
     root.runInitialAnalysis()
     return (first until first + count).map { k ->
@@ -183,9 +184,14 @@ class ViolationProbeTest {
         procedure,
         root,
         roster,
-        generalizationGas = 2,
-        generalizers = listOf(DssGeneralizerKind.SEMANTIC),
-        semanticUnrollings = unrollings,
+        DssBlockOptions(
+          generalization =
+            DssGeneralizationOptions(
+              gas = 2,
+              generalizers = listOf(DssGeneralizerKind.SEMANTIC),
+              semanticUnrollings = unrollings,
+            )
+        ),
       )
     behavior.runInitialAnalysis()
     val messages =

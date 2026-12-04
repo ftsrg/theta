@@ -31,6 +31,7 @@ import hu.bme.mit.theta.xcfa.analysis.dss.analysis.GeneralizationContext
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.Generalizers
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.computeViolationCondition
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.hasInternalCycle
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.recoverDssFailure
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.withoutAuxVars
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.Block
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.BlockGraph
@@ -212,12 +213,10 @@ class DssConjectureActor(
   ): Boolean {
     if (hasInternalCycle(block)) return summaryExcludes(block.id, condition)
     val atEntry =
-      try {
-        computeViolationCondition(block, mapOf(block.finalLocation to condition))
-      } catch (e: InterruptedException) {
-        throw e
-      } catch (e: Exception) {
+      recoverDssFailure({
         return false
+      }) {
+        computeViolationCondition(block, mapOf(block.finalLocation to condition))
       }
     if (operators.isUnsat(atEntry)) return true
     if (block.isRoot) return false
