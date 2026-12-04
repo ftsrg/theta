@@ -65,6 +65,7 @@ import hu.bme.mit.theta.xcfa.model.ChoiceType
 import hu.bme.mit.theta.xcfa.model.MetaData
 import hu.bme.mit.theta.xcfa.model.SequenceLabel
 import hu.bme.mit.theta.xcfa.model.StmtLabel
+import hu.bme.mit.theta.xcfa.model.XcfaEdge
 import hu.bme.mit.theta.xcfa.model.XcfaLocation
 import hu.bme.mit.theta.xcfa.passes.library.CLibraryFunctionsPass.Companion.SYNC_VAR_METADATA_KEY
 import hu.bme.mit.theta.xcfa.passes.property.DataRaceToReachabilityPass
@@ -143,7 +144,11 @@ class YamlWitnessWriter : XcfaWitnessWriter {
             }
           }
         if (trace is Trace<*, *>) {
-          trace as Trace<XcfaState<PtrState<*>>, XcfaAction>
+          @Suppress("NAME_SHADOWING")
+          val trace =
+            (trace as Trace<XcfaState<PtrState<*>>, XcfaAction>).let {
+              if (property.inputProperty == ErrorDetection.DATA_RACE) withoutHeldAccess(it) else it
+            }
           val lasso =
             if (property.inputProperty == ErrorDetection.TERMINATION)
               XcfaTraceConcretizer().concretizeLasso(trace, cexSolverFactory, parseContext)
@@ -999,15 +1004,78 @@ private fun reconstructDataRaceFromFlags(
   inputFile: File,
   threadIds: ThreadIdEmission,
 ): List<Waypoint>? {
-  val lastState = concrTrace.states.last()
+  val race = findFlagRace(concrTrace) ?: return null
+  val actions = concrTrace.actions
+  // The guard/flag edges carry no metadata of their own, so each access is located on the edge
+  // it guards, falling back to the nearest located action of the thread.
+  val locA =
+    guardedAccessLocation(actions[race.errorActionIndex].edge, inputFile, viaError = true)
+      ?: nearestLocatedAction(actions, race.errorActionIndex, race.pidA, inputFile)
+      ?: return null
+  val locB =
+    guardedAccessLocation(actions[race.flagSetActionIndex].edge, inputFile, viaError = false)
+      ?: nearestLocatedAction(actions, race.flagSetActionIndex, race.pidB, inputFile)
+      ?: return null
+  val pidA = race.pidA
+  val pidB = race.pidB
+
+  return listOf(
+    Waypoint(
+      WaypointContent(
+        type = WaypointType.TARGET,
+        location = locA,
+        action = Action.FOLLOW,
+        threadId = threadIds.ofPid(pidA),
+      )
+    ),
+    Waypoint(
+      WaypointContent(
+        type = WaypointType.TARGET,
+        location = locB,
+        action = Action.FOLLOW,
+        threadId = threadIds.ofPid(pidB),
+      )
+    ),
+  )
+}
+
+/**
+ * The C location of the access that a `DataRaceToReachabilityPass` guard protects: for a flag-set
+ * edge ([viaError] false) the access is on the edges leaving its target; for an error edge
+ * ([viaError] true) it is behind the sibling (non-error) guard edge leaving the same source. The
+ * first located label of the access edge is its statement.
+ */
+private fun guardedAccessLocation(edge: XcfaEdge, inputFile: File, viaError: Boolean): Location? {
+  val guardTargets =
+    if (viaError) edge.source.outgoingEdges.filter { !it.target.error }.map { it.target }
+    else listOf(edge.target)
+  return guardTargets
+    .flatMap { it.outgoingEdges }
+    .filter { !it.target.error }
+    .firstNotNullOfOrNull { access ->
+      access.getFlatLabels().firstNotNullOfOrNull { getTargetLocation(inputFile, it.metadata) }
+        // e.g., the dispatch of an indirect call is synthesized, only its edge is located
+        ?: getTargetLocation(inputFile, access.metadata)
+    }
+}
+
+/** The racing pair of a `--datarace-to-reachability` trace, see [reconstructDataRaceFromFlags]. */
+private data class FlagRace(
+  val pidA: Int,
+  val errorActionIndex: Int,
+  val pidB: Int,
+  val flagSetActionIndex: Int,
+)
+
+private fun findFlagRace(trace: Trace<out XcfaState<*>, XcfaAction>): FlagRace? {
+  val lastState = trace.states.last()
   val pidA =
     lastState.processes.entries.firstOrNull { it.value.locs.peek()?.error == true }?.key
       ?: return null
-  val actions = concrTrace.actions
+  val actions = trace.actions
   val errorActionIndex = actions.indexOfLast { it.pid == pidA }
   if (errorActionIndex < 0) return null
   val errorAction = actions[errorActionIndex]
-  val locA = nearestLocatedAction(actions, errorActionIndex, pidA, inputFile) ?: return null
 
   val raceFlagNames =
     errorAction.edge.label.collectVars().map { it.name }.filter(::isRaceFlagName).toMutableSet()
@@ -1038,27 +1106,40 @@ private fun reconstructDataRaceFromFlags(
         }
     }
   if (flagSetActionIndex < 0) return null
-  val pidB = actions[flagSetActionIndex].pid
-  val locB = nearestLocatedAction(actions, flagSetActionIndex, pidB, inputFile) ?: return null
+  return FlagRace(pidA, errorActionIndex, actions[flagSetActionIndex].pid, flagSetActionIndex)
+}
 
-  return listOf(
-    Waypoint(
-      WaypointContent(
-        type = WaypointType.TARGET,
-        location = locA,
-        action = Action.FOLLOW,
-        threadId = threadIds.ofPid(pidA),
-      )
-    ),
-    Waypoint(
-      WaypointContent(
-        type = WaypointType.TARGET,
-        location = locB,
-        action = Action.FOLLOW,
-        threadId = threadIds.ofPid(pidB),
-      )
-    ),
-  )
+/**
+ * The thread B holding the flag may already have executed its access (the flag is cleared only
+ * after it), but the witness needs both accesses ahead, so B's later actions are dropped. This
+ * stays feasible: B cannot pass the access, and no other thread can observe it without hitting the
+ * guard.
+ *
+ * In the later states B stays put and the values are forgotten, for the concretizer to find again.
+ */
+private fun withoutHeldAccess(
+  trace: Trace<XcfaState<PtrState<*>>, XcfaAction>
+): Trace<XcfaState<PtrState<*>>, XcfaAction> {
+  val race = findFlagRace(trace) ?: return trace
+  val pidB = race.pidB
+  val keep =
+    trace.actions.indices.filter { i ->
+      i <= race.flagSetActionIndex || trace.actions[i].pid != pidB
+    }
+  if (keep.size == trace.actions.size) return trace
+  val heldProcess = trace.states[race.flagSetActionIndex + 1].processes[pidB] ?: return trace
+  val states = mutableListOf(trace.states[0])
+  keep.forEach { i ->
+    val state = trace.states[i + 1]
+    states.add(
+      if (i <= race.flagSetActionIndex) state
+      else
+        state
+          .copy(processes = state.processes + (pidB to heldProcess))
+          .withState(PtrState(ExplState.top()))
+    )
+  }
+  return Trace.of(states, keep.map { trace.actions[it] })
 }
 
 /**
