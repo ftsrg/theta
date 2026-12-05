@@ -23,6 +23,7 @@ import hu.bme.mit.theta.core.plus
 import hu.bme.mit.theta.core.stmt.HavocStmt
 import hu.bme.mit.theta.core.stmt.SequenceStmt
 import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.Type
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.*
 import hu.bme.mit.theta.core.type.arraytype.ArrayExprs.Read
 import hu.bme.mit.theta.core.type.arraytype.ArrayType
@@ -57,11 +58,19 @@ fun XcfaProcedure.toCHC(
   val vars = edges.flatMap { it.label.collectVars() }.toSet().toMutableList()
 
   val rankingFunction = Var("__ranking_func", Int())
+  // One array per (type, k): the k-th havoc of a type on an edge. Each edge reads its arrays at
+  // the ranking function's post-value, so no two havocs of an execution share a cell.
   val havocArrays =
     edges
-      .flatMap { it.label.getFlatLabels() }
-      .mapNotNull { ((it as? StmtLabel)?.stmt as? HavocStmt<*>)?.varDecl?.type }
-      .associateWith { Var("__nondet_array_${it}", ArrayType.of(Int(), it)) }
+      .flatMap { edge ->
+        edge.label
+          .getFlatLabels()
+          .mapNotNull { ((it as? StmtLabel)?.stmt as? HavocStmt<*>)?.varDecl?.type }
+          .groupBy { it }
+          .flatMap { (type, havocs) -> havocs.indices.map { type to it } }
+      }
+      .toSet()
+      .associateWith { (type, k) -> Var("__nondet_array_${type}_$k", ArrayType.of(Int(), type)) }
 
   if (termination) {
     vars.add(rankingFunction)
@@ -80,17 +89,21 @@ fun XcfaProcedure.toCHC(
       if (termination) {
           val labels = it.label.getFlatLabels()
           val newLabels = ArrayList<XcfaLabel>()
-          if (it.source.initial) {
-            newLabels.add(AssignStmtLabel(rankingFunction, Int(0)))
-          }
+          val index =
+            if (it.source.initial) {
+              newLabels.add(AssignStmtLabel(rankingFunction, Int(0)))
+              rankingFunction.ref
+            } else {
+              Inc(rankingFunction.ref)
+            }
+          val havocsSoFar = mutableMapOf<Type, Int>()
           for (label in labels) {
             if (label is StmtLabel && label.stmt is HavocStmt<*>) {
               val havoc = (label.stmt as HavocStmt<*>)
+              val type = havoc.varDecl.type
+              val k = havocsSoFar.merge(type, 1, Int::plus)!! - 1
               newLabels.add(
-                AssignStmtLabel(
-                  havoc.varDecl,
-                  Read(havocArrays[havoc.varDecl.type]!!.ref, rankingFunction.ref),
-                )
+                AssignStmtLabel(havoc.varDecl, Read(havocArrays[type to k]!!.ref, index))
               )
             } else {
               newLabels.add(label)
