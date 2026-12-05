@@ -201,6 +201,9 @@ fun getHornChecker(
     if (parseContext.multiThreading) {
       error("Current CHC encoding does not support multithreading")
     }
+    // The CHC encoding has no memory model of its own: lower dereferences to arrays, as the
+    // monolithic adapters do.
+    val xcfa = xcfa.optimizeFurther(ProcedurePassManager(listOf(DereferenceToArrayPass())))
     val (vars, chc) =
       xcfa.initProcedures[0]
         .first
