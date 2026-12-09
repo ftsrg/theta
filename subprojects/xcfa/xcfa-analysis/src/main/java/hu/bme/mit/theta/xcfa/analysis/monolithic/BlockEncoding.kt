@@ -26,6 +26,7 @@ import hu.bme.mit.theta.xcfa.model.MetaData
 import hu.bme.mit.theta.xcfa.model.SequenceLabel
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
 import hu.bme.mit.theta.xcfa.model.XcfaLabel
+import hu.bme.mit.theta.xcfa.model.XcfaLocation
 import hu.bme.mit.theta.xcfa.model.XcfaProcedureBuilder
 import hu.bme.mit.theta.xcfa.passes.ProcedurePass
 import hu.bme.mit.theta.xcfa.passes.structure.EliminateSelfLoops
@@ -42,8 +43,11 @@ import hu.bme.mit.theta.xcfa.utils.AssignStmtLabel
  * LBE merges branches into NondetLabels, and their SMT encoding does not tell which branch a model
  * took. So, before LBE, each branching location stores the index of its taken outgoing edge in a
  * ghost variable, and [expand] follows these choices through the graph recorded before LBE.
+ *
+ * With [keepExits] (a DSS block, whose states at its exit are its postcondition), dead ends and
+ * locations whose edges all enter the error location are kept as well, with the paths to them.
  */
-internal class BlockEncoding(parseContext: ParseContext) {
+internal class BlockEncoding(parseContext: ParseContext, val keepExits: Boolean = false) {
 
   private val intType: Type = ctrlType(parseContext)
 
@@ -60,19 +64,32 @@ internal class BlockEncoding(parseContext: ParseContext) {
       EliminateSelfLoops(),
       ErrorReachingEdgesPass(),
       RecordChoicesPass(),
-      LbePass(parseContext, LbePass.LbeLevel.LBE_FULL),
+      LbePass(parseContext, LbePass.LbeLevel.LBE_FULL, keep = ::keeps),
     )
+
+  /** An exit that [keepExits] keeps: a dead end, or a location that only enters the error. */
+  private fun keeps(location: XcfaLocation): Boolean =
+    keepExits &&
+      !location.error &&
+      (location.outgoingEdges.isEmpty() || location.outgoingEdges.all { it.target.error })
 
   fun isChoiceVar(v: VarDecl<*>): Boolean = v.name.startsWith(CHOICE_PREFIX)
 
   /** The original labels of [blockEdge] along the path the choices in [post] select. */
   fun expand(procedure: String, blockEdge: XcfaEdge, post: Valuation): XcfaLabel {
+    val path = expandEdges(procedure, blockEdge, post)
+    return SequenceLabel(
+      path.map { it.label }.flatMap { if (it is SequenceLabel) it.labels else listOf(it) },
+      path.fold(EmptyMetaData as MetaData) { metadata, edge -> metadata.combine(edge.metadata) },
+    )
+  }
+
+  /** The original edges of [blockEdge] along the path the choices in [post] select. */
+  fun expandEdges(procedure: String, blockEdge: XcfaEdge, post: Valuation): List<XcfaEdge> {
     val graph = recorded[procedure] ?: error("No recorded graph for procedure $procedure")
     val values = post.toMap().mapKeys { it.key.name }
-    val labels = mutableListOf<XcfaLabel>()
-    var metadata: MetaData = EmptyMetaData
+    val path = mutableListOf<XcfaEdge>()
     var current = blockEdge.source.name
-    var steps = 0
     do {
       val out = graph.outgoing[current] ?: error("Location $current was not recorded")
       val next =
@@ -82,25 +99,22 @@ internal class BlockEncoding(parseContext: ParseContext) {
           val value = values[choice.name] as? LitExpr<*> ?: error("No value for ${choice.name}")
           out[value.value]
         }
-      labels.add(next.label)
-      metadata = metadata.combine(next.metadata)
+      path.add(next)
       current = next.target.name
-      check(++steps <= graph.outgoing.size) {
+      check(path.size <= graph.outgoing.size) {
         "No block path ${blockEdge.source} -> ${blockEdge.target}"
       }
     } while (current != blockEdge.target.name)
-    return SequenceLabel(
-      labels.flatMap { if (it is SequenceLabel) it.labels else listOf(it) },
-      metadata,
-    )
+    return path
   }
 
-  /** Keeps only the edges from which the error location is reachable. */
-  private class ErrorReachingEdgesPass : ProcedurePass {
+  /** Keeps only the edges from which the error location (or a kept exit) is reachable. */
+  private inner class ErrorReachingEdgesPass : ProcedurePass {
     override fun run(builder: XcfaProcedureBuilder): XcfaProcedureBuilder {
       val error = builder.errorLoc.orElse(null) ?: return builder
       val keep = HashSet<XcfaEdge>()
       val worklist = ArrayDeque(error.incomingEdges)
+      builder.getLocs().filter(::keeps).forEach { worklist.addAll(it.incomingEdges) }
       while (worklist.isNotEmpty()) {
         val edge = worklist.removeFirst()
         if (keep.add(edge)) worklist.addAll(edge.source.incomingEdges)

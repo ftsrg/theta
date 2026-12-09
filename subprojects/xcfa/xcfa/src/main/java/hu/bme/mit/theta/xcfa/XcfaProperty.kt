@@ -41,6 +41,25 @@ class XcfaProperty(val inputProperty: ErrorDetection, val witness: WitnessInfo? 
     verifiedProperty = newProperty
   }
 
+  /**
+   * Set by a backend that instruments the parts of the program itself (`--backend DSS`, each block
+   * after the decomposition): the frontend then leaves the memory-safety and overflow checks out.
+   */
+  var instrumentPerBlock: Boolean = false
+
+  /** The memory-safety checks are left to the backend, see [instrumentPerBlock]. */
+  val deferredMemsafety: Boolean
+    get() =
+      instrumentPerBlock &&
+        (inputProperty == ErrorDetection.MEMSAFETY || inputProperty == ErrorDetection.MEMCLEANUP)
+
+  /** The overflow checks are left to the backend, see [instrumentPerBlock]. */
+  val deferredOverflow: Boolean
+    get() = instrumentPerBlock && inputProperty == ErrorDetection.OVERFLOW
+
+  val deferredInstrumentation: Boolean
+    get() = deferredMemsafety || deferredOverflow
+
   /** Whether a correctness witness of termination is validated. */
   val isTerminationWitnessValidation: Boolean
     get() =
@@ -48,10 +67,14 @@ class XcfaProperty(val inputProperty: ErrorDetection, val witness: WitnessInfo? 
         witness?.witness?.entryType == EntryType.INVARIANTS
 
   fun copy(): XcfaProperty =
-    XcfaProperty(inputProperty, witness).also { it.verifiedProperty = this.verifiedProperty }
+    XcfaProperty(inputProperty, witness).also {
+      it.verifiedProperty = this.verifiedProperty
+      it.instrumentPerBlock = this.instrumentPerBlock
+    }
 
   /** A copy with no transformation applied, for building a model from the input again. */
-  fun untransformed(): XcfaProperty = XcfaProperty(inputProperty, witness)
+  fun untransformed(): XcfaProperty =
+    XcfaProperty(inputProperty, witness).also { it.instrumentPerBlock = this.instrumentPerBlock }
 
   override fun toString(): String = "Input/verified property: $inputProperty / $verifiedProperty"
 }

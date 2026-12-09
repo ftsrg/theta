@@ -48,6 +48,14 @@ Each phase below is one group in `CPasses`, in order.
 | | `DataRaceToReachabilityPass` | the portfolio's form of the data-race reduction, on the finished XCFA | after the `mem*` calls are spelled out and unresolved calls havoced |
 | | `PtrSizeToMemoryPass` | with `--ptr-size-in-memory` (OC only), move the memory-safety ghost arrays into memory, and their constant static entries into tables in the reads; under flat with the OC backend, also the mutex ownership arrays of `SymbolicMutexPass` | last: anything before it may still rewrite dereferences |
 
+With `XcfaProperty.instrumentPerBlock` (`--backend DSS`), memory safety and overflow are checked by
+the backend on each part of the program. `MemsafetyPass` then runs its `PREPARE` stage here (the
+ghosts and the redirection of `reach_error`, which need the whole program), `NoSideEffectPass` keeps
+`free`, and `OverflowDetectionPass`, `UnresolvedInvokeToHavocPass`, `FlatMemoryPass` and
+`ByteMemoryPass` are left out, as are `StaticCoiPass` and, under memory safety, `UnusedVarPass`,
+which would drop what only the deferred checks read. The backend runs the left-out passes on each
+part in this order, after `MemsafetyPass`'s `BLOCK` stage.
+
 Passes not in this pipeline are used by individual backends: `MutexToVarPass`,
 `AssumeFalseRemovalPass`, `AtomicReadsOneWritePass`, `AllocationSitesPass` and `WitnessOptimizer` by
 the OC checker, `NoUninitVar`/`HavocToUninitVar` by the Horn checker, and `DereferenceToArrayPass`

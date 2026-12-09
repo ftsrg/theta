@@ -16,257 +16,559 @@
 package hu.bme.mit.theta.xcfa.cli.checkers
 
 import hu.bme.mit.theta.analysis.Cex
-import hu.bme.mit.theta.analysis.Trace
 import hu.bme.mit.theta.analysis.algorithm.EmptyProof
 import hu.bme.mit.theta.analysis.algorithm.Proof
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult
-import hu.bme.mit.theta.analysis.expl.ExplState
-import hu.bme.mit.theta.analysis.ptr.PtrState
 import hu.bme.mit.theta.analysis.runtimemonitor.MonitorCheckpoint
-import hu.bme.mit.theta.analysis.unit.UnitPrec
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.core.model.ImmutableValuation
+import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.graphsolver.patterns.constraints.MCM
+import hu.bme.mit.theta.solver.Solver
 import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverManager
 import hu.bme.mit.theta.xcfa.ErrorDetection
-import hu.bme.mit.theta.xcfa.XcfaProperty
-import hu.bme.mit.theta.xcfa.analysis.XcfaAction
 import hu.bme.mit.theta.xcfa.analysis.XcfaPrec
-import hu.bme.mit.theta.xcfa.analysis.XcfaState
-import hu.bme.mit.theta.xcfa.analysis.dss.actor.CONCURRENT_DSS_SOLVER
-import hu.bme.mit.theta.xcfa.analysis.dss.actor.DEFAULT_DSS_SOLVER
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssBlockBehavior
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssBlockCutter
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssBlockStatistics
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssBlockWitness
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssConjectureActor
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssCoordinatorFactory
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssExprCodec
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssInvariants
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssMeet
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssMeetingActor
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssMeetingSide
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssNetwork
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssResult
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssRun
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.DssWorkerLauncher
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.PredicateBlockBehavior
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.backwardInvariants
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.combineInvariants
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.fingerprint
-import hu.bme.mit.theta.xcfa.analysis.dss.actor.runDssActors
-import hu.bme.mit.theta.xcfa.analysis.dss.actor.runDssActorsInProcesses
-import hu.bme.mit.theta.xcfa.analysis.dss.actor.runDssActorsSequentially
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.runDssNetworks
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.runDssNetworksInProcesses
+import hu.bme.mit.theta.xcfa.analysis.dss.actor.runDssNetworksSequentially
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.serveDssBlocks
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.stitchViolationPath
 import hu.bme.mit.theta.xcfa.analysis.dss.actor.violationTrace
-import hu.bme.mit.theta.xcfa.analysis.dss.analysis.CheckerFactory
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssBlockCutRequest
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerRoster
-import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssCheckerSelectionStrategy
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssQuantifiedPredicates
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUndecidedQueryException
-import hu.bme.mit.theta.xcfa.analysis.dss.analysis.FastestCheckerSelectionStrategy
-import hu.bme.mit.theta.xcfa.analysis.dss.analysis.PriorityCheckerSelectionStrategy
-import hu.bme.mit.theta.xcfa.analysis.dss.analysis.RoundRobinCheckerSelectionStrategy
-import hu.bme.mit.theta.xcfa.analysis.dss.analysis.XcfaChecker
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.DssUnprovenTerminationException
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.ProgramReversal
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.finishingBlocks
+import hu.bme.mit.theta.xcfa.analysis.dss.analysis.reverseProgram
 import hu.bme.mit.theta.xcfa.analysis.dss.analysis.withSolverConstructionLock
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.AcyclicMergeDecomposition
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.Block
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.BlockGraph
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.CutLoopHandling
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.DssBlockDecomposition
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.LinearBlockDecomposition
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.MergeBlockDecomposition
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.MinCutDecomposition
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SelfLoopAbsorbingDecomposition
-import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.SingleBlockDecomposition
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.InstrumentedProgram
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.cut
 import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.getStatistics
+import hu.bme.mit.theta.xcfa.analysis.dss.decomposition.instrumentBlocks
 import hu.bme.mit.theta.xcfa.analysis.isInlined
-import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.cli.XcfaCli
-import hu.bme.mit.theta.xcfa.cli.params.Backend
-import hu.bme.mit.theta.xcfa.cli.params.CexMonitorOptions
-import hu.bme.mit.theta.xcfa.cli.params.DssCheckerSelectionMethod
 import hu.bme.mit.theta.xcfa.cli.params.DssConfig
-import hu.bme.mit.theta.xcfa.cli.params.DssDecomposition
+import hu.bme.mit.theta.xcfa.cli.params.DssDirection
 import hu.bme.mit.theta.xcfa.cli.params.DssExecutor
 import hu.bme.mit.theta.xcfa.cli.params.OutputLevel
-import hu.bme.mit.theta.xcfa.cli.params.SpecBackendConfig
 import hu.bme.mit.theta.xcfa.cli.params.SpecFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.WitnessLevel
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
-import hu.bme.mit.theta.xcfa.cli.params.getDefaultPredCegarConfig
 import hu.bme.mit.theta.xcfa.cli.params.toJson
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
+import hu.bme.mit.theta.xcfa.model.XcfaProcedure
+import hu.bme.mit.theta.xcfa.model.optimizeFurther
+import hu.bme.mit.theta.xcfa.passes.ProcedurePassManager
+import hu.bme.mit.theta.xcfa.passes.memory.DereferenceToArrayPass
+import hu.bme.mit.theta.xcfa.utils.dereferences
 import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.system.exitProcess
 
 /**
- * Blocks only search for error locations, so a property must be rewritten to one by a pass first;
- * any other would be reported SAFE unchecked.
+ * [xcfa] with its dereferences turned into the memory arrays of [DereferenceToArrayPass], once for
+ * the whole program and before the decomposition. The arrays are then ordinary global variables,
+ * shared by every block: the root block's init edge havocs (or zeroes) them, and every other block
+ * reads them through its precondition. Left to the block checkers, every block would get arrays of
+ * its own, havoced at its entry, so its violation condition would hold for some memory rather than
+ * for the program's. Workers come through [getDssChecker] too, so their arrays have the same names.
  */
-fun checkDssSupports(property: XcfaProperty) =
-  check(
-    property.verifiedProperty == ErrorDetection.ERROR_LOCATION ||
-      property.verifiedProperty == ErrorDetection.NO_ASSERTION_VIOLATION
-  ) {
-    "DSS only checks properties reducible to error-location reachability, not " +
-      "${property.verifiedProperty} (input property ${property.inputProperty})"
+internal fun withSharedMemory(xcfa: XCFA): XCFA {
+  val converted = xcfa.optimizeFurther(ProcedurePassManager(listOf(DereferenceToArrayPass())))
+  check(converted.procedures.none { p -> p.edges.any { it.label.dereferences.isNotEmpty() } }) {
+    "DSS: dereferences left after DereferenceToArrayPass"
   }
+  return converted
+}
 
-/** `--backend DSS`: distributed summary synthesis (`xcfa-analysis's dss/README.md`). */
+/**
+ * `--backend DSS`: distributed summary synthesis (`xcfa-analysis's dss/README.md`). A worker
+ * process of `--dss-executor PROCESS` runs this too, with the same config: it builds the same block
+ * graphs, serves its blocks, and exits.
+ */
 fun getDssChecker(
-  xcfa: XCFA,
+  inputXcfa: XCFA,
   mcm: MCM,
   config: XcfaConfig<*, *>,
   parseContext: ParseContext,
   logger: Logger,
 ): SafetyChecker<Proof, Cex, XcfaPrec<*>> = SafetyChecker { _ ->
-  val dssConfig = config.backendConfig.specConfig as DssConfig
-  checkDssSupports(config.inputConfig.property)
-  val procedure =
-    (if (xcfa.isInlined) xcfa.initProcedures.singleOrNull()?.first
-    else xcfa.procedures.singleOrNull())
-      ?: error(
-        "DSS only supports single-procedure programs so far (found ${xcfa.procedures.size} " +
-          "procedures) - see xcfa-analysis's dss/README.md's Known Limitations."
-      )
-
-  val decomposition: DssBlockDecomposition =
-    when (dssConfig.decomposition) {
-      DssDecomposition.LINEAR -> LinearBlockDecomposition()
-      DssDecomposition.MERGE -> MergeBlockDecomposition()
-      DssDecomposition.MERGE_ABSORB_SELF_LOOPS -> SelfLoopAbsorbingDecomposition()
-      DssDecomposition.MERGE_ACYCLIC -> AcyclicMergeDecomposition()
-      DssDecomposition.MIN_CUT -> MinCutDecomposition(loopHandling = CutLoopHandling.ALLOW)
-      DssDecomposition.MIN_CUT_ABSORB_SELF_LOOPS ->
-        MinCutDecomposition(loopHandling = CutLoopHandling.ABSORB_SELF_LOOPS)
-      DssDecomposition.MIN_CUT_ACYCLIC -> MinCutDecomposition(loopHandling = CutLoopHandling.FORBID)
-      DssDecomposition.NONE -> SingleBlockDecomposition
-    }
-  val blockGraph: BlockGraph = decomposition.decompose(procedure)
-  blockGraph.checkConsistency()
-  logger.write(Logger.Level.INFO, "DSS block graph statistics: %s\n", blockGraph.getStatistics())
-
-  require(dssConfig.checkerBackends.isNotEmpty()) {
-    "--dss-checker-backends must list at least one backend"
-  }
-  dssConfig.checkerBackends
-    .firstOrNull { it !in DSS_CHECKER_BACKENDS }
-    ?.let { throw IllegalArgumentException("--dss-checker-backends: $it cannot check DSS blocks") }
-  val blockLogger = BlockAnalysisLogger(logger)
-  val solver =
-    if (dssConfig.executor == DssExecutor.CONCURRENT) CONCURRENT_DSS_SOLVER else DEFAULT_DSS_SOLVER
-  // The counterexample monitor's registry is global: only concurrent block checkers go without it
-  val cexMonitor =
-    if (dssConfig.executor == DssExecutor.CONCURRENT) CexMonitorOptions.DISABLE
-    else CexMonitorOptions.CHECK
-  fun checkerFor(backend: Backend): CheckerFactory {
-    val blockConfig =
-      if (backend == Backend.CEGAR)
-        getDefaultPredCegarConfig(solver = solver, cexMonitor = cexMonitor)
-      else getDefaultConfig(backend)
-    return { blockXcfa: XCFA ->
-      if (backend == Backend.CEGAR)
-        getCegarChecker(blockXcfa, mcm, parseContext, blockConfig, blockLogger)
-      else adaptBoundedChecker(getBoundedChecker(blockXcfa, parseContext, blockConfig, blockLogger))
-    }
-  }
-  val checkers: List<CheckerFactory> = dssConfig.checkerBackends.map(::checkerFor)
-  val selectionStrategy: DssCheckerSelectionStrategy =
-    when (dssConfig.checkerSelection) {
-      DssCheckerSelectionMethod.ROUND_ROBIN -> RoundRobinCheckerSelectionStrategy()
-      DssCheckerSelectionMethod.PRIORITY -> PriorityCheckerSelectionStrategy()
-      DssCheckerSelectionMethod.FASTEST -> FastestCheckerSelectionStrategy()
-    }
-  val checkerRoster = DssCheckerRoster(checkers, selectionStrategy)
-  val dssSolverFactory = SolverManager.resolveSolverFactory(solver)
-  val behaviors = ConcurrentHashMap<String, DssBlockBehavior>()
-  val behaviorFor = { block: Block ->
-    PredicateBlockBehavior(
-        xcfa,
-        procedure,
-        block,
-        checkerRoster,
-        useGlobalPredicatePool = dssConfig.globalPredicatePool,
-        resetPrecisionForEveryRun = dssConfig.resetPrecisionForEveryRun,
-        reuseBlockPrecision = dssConfig.reuseBlockPrecision,
-        checkerFallback = true,
-        solverFactory = dssSolverFactory,
-      )
-      .also { behaviors[block.id] = it }
-  }
-
-  if (dssConfig.workerPort != 0) {
-    val blocks = blockGraph.blocks.associateBy { it.id }
-    serveDssBlocks(
-      dssConfig.workerPort,
-      dssConfig.workerIndex,
-      blockGraph.fingerprint(),
-      dssConfig.workerBlocks.associateWith { behaviorFor(blocks.getValue(it)) },
-      DssExprCodec(xcfa),
+  val property = config.inputConfig.property
+  checkDssSupports(property)
+  // The checks are added to the finished blocks, so they do not shape the decomposition
+  val instrumented = instrumentsBlocks(property)
+  val termination = property.verifiedProperty == ErrorDetection.TERMINATION
+  // The blocks convert their dereferences themselves, after their checks
+  val xcfa = if (instrumented) inputXcfa else withSharedMemory(inputXcfa)
+  if (instrumented) property.transformSpecification(ErrorDetection.ERROR_LOCATION)
+  val dssConfig =
+    (config.backendConfig.specConfig as DssConfig).forArithmetic(parseContext.arithmeticTraits)
+  logger.write(
+    Logger.Level.INFO,
+    "DSS solver: %s, fallback: %s" + System.lineSeparator(),
+    dssConfig.solver,
+    dssConfig.fallbackSolver,
+  )
+  dssConfig.validateFor(property, instrumented)
+  val procedure = singleProcedureOf(xcfa)
+  val direction = dssConfig.direction
+  val graphs =
+    DssBlockGraphs(
+      procedure,
+      dssConfig.decompositionOf(dssConfig.decomposition),
+      dssConfig.cutDecomposition(),
+      reversal = if (direction == DssDirection.FORWARD) null else reverseProgram(xcfa),
+      withForward = direction != DssDirection.BACKWARD,
     )
-    kotlin.system.exitProcess(0)
+  dssConfig.workerCuts.forEach(graphs::cut)
+  // Each block then runs to its exit, so the program terminates if every block does
+  require(!termination || graphs.forward!!.isAcyclic()) {
+    "DSS checks termination on a block graph without cycles, but --dss-decomposition " +
+      "${dssConfig.decomposition} leaves a loop across blocks: use one that keeps every loop " +
+      "inside a block, e.g. NONE"
   }
+  logger.write(Logger.Level.INFO, "DSS block graph statistics: %s\n", graphs.statistics())
+  logger.write(Logger.Level.INFO, "DSS block sizes (locations/labels): %s\n", graphs.blockSizes())
+  dssConfig.blockGraphFile?.let { Files.writeString(Paths.get(it), graphs.toJson()) }
+  dssConfig.validate()
 
-  val processWitnesses = ConcurrentHashMap<String, DssBlockWitness>()
-  val dssResult =
-    try {
-      when (dssConfig.executor) {
-        DssExecutor.CONCURRENT -> runDssActors(blockGraph, behaviorFor = behaviorFor)
-        DssExecutor.SEQUENTIAL -> runDssActorsSequentially(blockGraph, behaviorFor = behaviorFor)
-        DssExecutor.PROCESS ->
-          runDssActorsInProcesses(
-            blockGraph,
-            getDssWorkerLauncher(config, dssConfig),
-            DssExprCodec(xcfa),
-            witnesses = processWitnesses,
-          )
-      }
-    } catch (e: RuntimeException) {
-      val undecided =
-        generateSequence<Throwable>(e) { it.cause }.firstOrNull { it is DssUndecidedQueryException }
-          ?: throw e
-      logger.write(Logger.Level.RESULT, "%s\n", undecided.message)
-      return@SafetyChecker SafetyResult.unknown()
-    } finally {
-      // Block checkers register counterexample monitors globally; later CEGAR runs would see them
-      MonitorCheckpoint.reset()
-    }
+  val roster = dssCheckerRoster(dssConfig, mcm, parseContext, logger, termination)
+  val program =
+    DssProgram(
+      xcfa,
+      procedure,
+      instrumentation =
+        if (!instrumented) null
+        else {
+          { dssBlockPasses(property, parseContext, xcfa, logger) }
+        },
+    )
+  val driver = DssDriver(program, graphs, config, dssConfig, roster, termination, logger)
+  if (dssConfig.workerPort != 0) {
+    driver.serveAsWorker()
+    exitProcess(0)
+  }
+  driver.verify()
+}
 
-  val witnesses =
-    if (dssConfig.executor == DssExecutor.PROCESS) processWitnesses
-    else
-      behaviors.entries
-        .mapNotNull { (id, behavior) ->
-          runCatching { behavior.witness() }.getOrNull()?.let { id to it }
-        }
-        .toMap()
-  when (dssResult) {
-    DssResult.SAFE -> SafetyResult.safe(combineInvariants(procedure, blockGraph, witnesses))
-    DssResult.UNSAFE -> {
-      val initial =
-        ImmutableValuation.from(
-          xcfa.globalVars
-            .mapNotNull { global -> global.initValue?.let { global.wrappedVar to it } }
-            .toMap()
-        )
-      val path = stitchViolationPath(blockGraph, witnesses, initial, dssSolverFactory, logger)
-      val trace = violationTrace(xcfa, procedure.initLoc, path.orEmpty(), initial)
-      SafetyResult.unsafe(trace, EmptyProof.getInstance())
+/**
+ * The program of a DSS run; with [instrumentation], the program of the forward blocks is rebuilt
+ * from them, with the passes it gives run on each ([instrumentBlocks]), for every attempt.
+ */
+private class DssProgram(
+  val xcfa: XCFA,
+  val procedure: XcfaProcedure,
+  private val instrumentation: (() -> ProcedurePassManager)?,
+) {
+  /** The program and forward graph of an attempt on the block graph [forward]. */
+  fun forAttempt(forward: BlockGraph?, logger: Logger): InstrumentedProgram? {
+    if (forward == null || instrumentation == null) return null
+    return instrumentBlocks(xcfa, procedure, forward, instrumentation()).also {
+      logger.write(
+        Logger.Level.INFO,
+        "DSS instrumented block sizes (locations/labels): %s\n",
+        blockSizesOf(it.graph),
+      )
     }
   }
 }
 
-private fun stitchViolationPath(
-  blockGraph: BlockGraph,
+private fun singleProcedureOf(xcfa: XCFA): XcfaProcedure =
+  (if (xcfa.isInlined) xcfa.initProcedures.singleOrNull()?.first
+  else xcfa.procedures.singleOrNull())
+    ?: error(
+      "DSS only supports single-procedure programs so far (found ${xcfa.procedures.size} " +
+        "procedures) - see xcfa-analysis's dss/README.md's Known Limitations."
+    )
+
+/**
+ * Runs DSS on [graphs] until it has a verdict. A block that asks to be cut ends the attempt: the
+ * other blocks' summaries were computed for the old graphs, so the run starts over on the cut ones
+ * (unless the sequential executor replaced the block in place).
+ */
+private class DssDriver(
+  private val program: DssProgram,
+  private val graphs: DssBlockGraphs,
+  private val config: XcfaConfig<*, *>,
+  private val dssConfig: DssConfig,
+  private val checkerRoster: DssCheckerRoster,
+  private val termination: Boolean,
+  private val logger: Logger,
+) {
+
+  private sealed interface Attempt {
+    data class Finished(val run: DssRun) : Attempt
+
+    /** A block was cut: start over. */
+    data object Restarted : Attempt
+
+    /** A solver query DSS needed, or a block's termination, could not be decided. */
+    data object Undecided : Attempt
+  }
+
+  private val dssSolverFactory: SolverFactory =
+    SolverManager.resolveSolverFactory(dssConfig.effectiveSolver)
+  private val queryFallbackFactory: SolverFactory? =
+    if (dssConfig.quantifiedPredicates != DssQuantifiedPredicates.FALLBACK) null
+    else SolverManager.resolveSolverFactory(dssConfig.fallbackSolver!!)
+  private val bidirectional = dssConfig.direction == DssDirection.BIDIRECTIONAL
+  private val blockOptions = dssConfig.blockOptions(trackSummaries = bidirectional)
+  private val cutDecomposition = dssConfig.cutDecomposition()
+  private val backwardCodec by lazy { DssExprCodec(graphs.reversal!!.xcfa) }
+
+  /** The forward program and graph of the current attempt; instrumented ones replace the plain. */
+  private var xcfa = program.xcfa
+  private var procedure = program.procedure
+  private var forward: BlockGraph? = null
+  private var forwardCodec = lazy { DssExprCodec(xcfa) }
+
+  /** The in-process behaviors of the current attempt, by block id. */
+  private val behaviors = ConcurrentHashMap<String, DssBlockBehavior>()
+  private val processWitnesses = ConcurrentHashMap<String, DssBlockWitness>()
+  private var meeting: DssMeetingActor? = null
+  private var conjectures: DssConjectureActor? = null
+
+  fun verify(): SafetyResult<Proof, Cex> {
+    while (true) {
+      when (val attempt = attempt()) {
+        is Attempt.Finished -> return verdictOf(attempt.run)
+        Attempt.Undecided -> return SafetyResult.unknown()
+        Attempt.Restarted -> continue
+      }
+    }
+  }
+
+  /** Worker side of `--dss-executor PROCESS`: serves `--dss-worker-blocks` until told to stop. */
+  fun serveAsWorker() {
+    startAttempt()
+    val networks = networks()
+    val blocks =
+      networks
+        .flatMap { network -> network.blockGraph.blocks.map { it.id to (it to network) } }
+        .toMap()
+    serveDssBlocks(
+      dssConfig.workerPort,
+      dssConfig.workerIndex,
+      fingerprint(networks.map { it.blockGraph }),
+      dssConfig.workerBlocks.associateWith { id ->
+        blocks.getValue(id).let { (block, network) -> network.behaviorFor(block) }
+      },
+      ::codecOf,
+    )
+  }
+
+  private fun startAttempt() {
+    behaviors.clear()
+    processWitnesses.clear()
+    meeting = null
+    conjectures = null
+    val instrumented = program.forAttempt(graphs.forward, logger)
+    xcfa = instrumented?.xcfa ?: program.xcfa
+    procedure = instrumented?.procedure ?: program.procedure
+    forward = instrumented?.graph ?: graphs.forward
+    val runXcfa = xcfa
+    forwardCodec = lazy { DssExprCodec(runXcfa) }
+  }
+
+  private fun attempt(): Attempt {
+    startAttempt()
+    val networks = networks()
+    try {
+      return Attempt.Finished(execute(networks, coordinator(networks)))
+    } catch (e: RuntimeException) {
+      val causes = generateSequence<Throwable>(e) { it.cause }
+      val request = causes.filterIsInstance<DssBlockCutRequest>().firstOrNull()
+      if (request != null) {
+        restartWithCut(request)
+        return Attempt.Restarted
+      }
+      val undecided =
+        causes.firstOrNull {
+          it is DssUndecidedQueryException || it is DssUnprovenTerminationException
+        } ?: throw e
+      logger.write(Logger.Level.RESULT, "%s\n", undecided.message)
+      return Attempt.Undecided
+    } finally {
+      // Block checkers register counterexample monitors globally; later CEGAR runs would see them
+      MonitorCheckpoint.reset()
+      logBlockStatistics()
+      conjectures?.let {
+        logger.write(
+          Logger.Level.INFO,
+          "DSS conjectures: proposed=%d retracted=%d\n",
+          it.proposed,
+          it.retracted,
+        )
+      }
+    }
+  }
+
+  private fun networks(): List<DssNetwork> {
+    val inPlace = dssConfig.cutsInPlace
+    val cutGraph = forward ?: graphs.backward!!
+    fun behaviorsOf(program: XCFA, programProcedure: XcfaProcedure, graph: BlockGraph) =
+      graph.finishingBlocks().let { finishing ->
+        { block: Block ->
+          PredicateBlockBehavior(
+              program,
+              programProcedure,
+              block,
+              checkerRoster,
+              blockOptions,
+              solverFactory = dssSolverFactory,
+              fallbackSolverFactory = queryFallbackFactory,
+              finishing = block.id in finishing,
+              loopPredecessorIds = graph.loopPredecessorIds(block),
+              hasCut = { graphs.hasCut(block, inPlace, cutGraph) },
+            )
+            .also { behaviors[block.id] = it }
+        }
+      }
+    val reversal = graphs.reversal
+    return listOfNotNull(
+      forward?.let { DssNetwork(it, behaviorsOf(xcfa, procedure, it)) },
+      graphs.backward?.let { DssNetwork(it, behaviorsOf(reversal!!.xcfa, reversal.procedure, it)) },
+    )
+  }
+
+  private fun codecOf(id: String): DssExprCodec =
+    if (graphs.backward?.blocks?.any { it.id == id } == true) backwardCodec else forwardCodec.value
+
+  /** `DssMeetingActor` for both directions, `DssConjectureActor` for conjectures, else none. */
+  private fun coordinator(networks: List<DssNetwork>): DssCoordinatorFactory? =
+    when {
+      bidirectional -> { connection ->
+          val forward = forward!!
+          val backward = graphs.backward!!
+          val uncertified = dssConfig.uncertifiedFinisher
+          DssMeetingActor(
+              connection,
+              procedure,
+              DssMeetingSide(
+                forward,
+                procedure.locs.associateWith { it },
+                if (uncertified) forward.finishingBlocks() else emptySet(),
+              ),
+              DssMeetingSide(
+                backward,
+                graphs.reversal!!.originalOf,
+                if (uncertified) backward.finishingBlocks() else emptySet(),
+              ),
+              dssSolverFactory,
+              sharedVars = procedure.vars + xcfa.globalVars.map { it.wrappedVar },
+              shareInvariants = dssConfig.shareInvariants,
+              fallbackSolverFactory = queryFallbackFactory,
+            )
+            .also { meeting = it }
+        }
+      dssConfig.conjectureInvariants -> { connection ->
+          DssConjectureActor(
+              connection,
+              networks.single().blockGraph,
+              dssSolverFactory,
+              dssConfig.conjectureGas,
+              generalizers = dssConfig.conjectureGeneralizers,
+              combination = dssConfig.generalizerCombination,
+              fallbackSolverFactory = queryFallbackFactory,
+            )
+            .also { conjectures = it }
+        }
+      else -> null
+    }
+
+  private fun execute(networks: List<DssNetwork>, coordinator: DssCoordinatorFactory?): DssRun =
+    when (dssConfig.executor) {
+      DssExecutor.CONCURRENT ->
+        runDssNetworks(networks, coordinator, maxParallelBlocks = dssConfig.maxParallelBlocks)
+      DssExecutor.SEQUENTIAL ->
+        runDssNetworksSequentially(
+          networks,
+          coordinator,
+          cutter = inPlaceCutter().takeIf { dssConfig.cutsInPlace },
+        )
+      DssExecutor.PROCESS ->
+        runDssNetworksInProcesses(
+          networks.map { it.blockGraph },
+          getDssWorkerLauncher(config, dssConfig.copy(workerCuts = graphs.cutIds)),
+          ::codecOf,
+          coordinator,
+          witnesses = processWitnesses,
+        )
+    }
+
+  private fun inPlaceCutter() = DssBlockCutter { graph, id ->
+    graph.cut(id, cutDecomposition)?.also {
+      logger.write(
+        Logger.Level.INFO,
+        "DSS: every checker ran out of its budget on block %s, replacing it by its pieces: %s\n",
+        id,
+        it.getStatistics(),
+      )
+    }
+  }
+
+  private fun restartWithCut(request: DssBlockCutRequest) {
+    val target =
+      checkNotNull(graphs.cutTargetOf(request.blockId)) {
+        "DSS block ${request.blockId} asked to be cut, but no block reverses it"
+      }
+    graphs.cut(target)
+    logger.write(
+      Logger.Level.INFO,
+      "DSS: every checker ran out of its budget on block %s, starting over with it cut%s: %s\n",
+      request.blockId,
+      if (target == request.blockId) "" else " (as block $target)",
+      graphs.statistics(),
+    )
+  }
+
+  /** The block counters summed over every in-process block; worker processes keep their own. */
+  private fun logBlockStatistics() {
+    val totals = DssBlockStatistics.combine(behaviors.values.map { it.statistics() })
+    if (totals.isEmpty()) return
+    logger.write(
+      Logger.Level.INFO,
+      "DSS block statistics: %s\n",
+      totals.entries.joinToString(" ") { "${it.key}=${it.value}" },
+    )
+  }
+
+  private fun verdictOf(run: DssRun): SafetyResult<Proof, Cex> {
+    graphs.adopt(run, forward)
+    val witnesses =
+      if (dssConfig.executor == DssExecutor.PROCESS) processWitnesses
+      else
+        behaviors.entries
+          .mapNotNull { (id, behavior) ->
+            runCatching { behavior.witness() }.getOrNull()?.let { id to it }
+          }
+          .toMap()
+    meeting?.failure?.let {
+      logger.write(Logger.Level.INFO, "DSS: the two directions stopped meeting: %s\n", it)
+    }
+    return when (run.result) {
+      DssResult.SAFE -> SafetyResult.safe(invariantsOf(run, witnesses))
+      DssResult.UNSAFE -> {
+        // Blocks report no run that does not terminate, so this rests on an error location
+        if (termination) return SafetyResult.unknown()
+        val initial =
+          ImmutableValuation.from(
+            xcfa.globalVars
+              .mapNotNull { global -> global.initValue?.let { global.wrappedVar to it } }
+              .toMap()
+          )
+        // Without a program path the UNSAFE rests on block conditions alone, so it is not reported
+        val path =
+          stitchViolationPath(dssSolverFactory, logger) { solver ->
+            violationPath(run, witnesses, initial, solver)
+          } ?: return SafetyResult.unknown()
+        SafetyResult.unsafe(
+          violationTrace(xcfa, procedure.initLoc, path, initial),
+          EmptyProof.getInstance(),
+        )
+      }
+    }
+  }
+
+  private fun invariantsOf(run: DssRun, witnesses: Map<String, DssBlockWitness>): DssInvariants =
+    when (run.network) {
+      graphs.forwardIndex -> combineInvariants(procedure, graphs.forward!!, witnesses)
+      graphs.backwardIndex -> backwardInvariants(graphs.reversal!!, graphs.backward!!, witnesses)
+      // A cut of disjoint summaries: neither network's invariants are known to hold
+      else -> DssInvariants(procedure.locs.associateWith { null })
+    }
+
+  private fun violationPath(
+    run: DssRun,
+    witnesses: Map<String, DssBlockWitness>,
+    initial: ImmutableValuation,
+    solver: Solver,
+  ): List<XcfaEdge>? =
+    when (run.network) {
+      graphs.forwardIndex -> stitchViolationPath(graphs.forward!!, witnesses, initial, solver)
+      // The reversed program starts at the error, in any state
+      graphs.backwardIndex ->
+        stitchViolationPath(graphs.backward!!, witnesses, ImmutableValuation.empty(), solver)
+          ?.let(graphs.reversal!!::originalPath)
+      else ->
+        meeting?.meet?.let { meet ->
+          meetPath(meet, graphs.forward!!, graphs.backward!!, graphs.reversal!!, witnesses, solver)
+        }
+    }
+}
+
+/** The path to the meeting state from the backward network, then on to the error. */
+private fun meetPath(
+  meet: DssMeet,
+  forwardGraph: BlockGraph,
+  backwardGraph: BlockGraph,
+  reversal: ProgramReversal,
   witnesses: Map<String, DssBlockWitness>,
-  initial: ImmutableValuation,
+  solver: Solver,
+): List<XcfaEdge>? {
+  fun stitch(graph: BlockGraph, blockId: String, condition: Expr<BoolType>) =
+    stitchViolationPath(
+      graph,
+      witnesses,
+      meet.state,
+      solver,
+      start = graph.blocks.single { it.id == blockId },
+      conditions = listOf(condition),
+    )
+  val toError = stitch(forwardGraph, meet.forwardBlock, meet.forwardCondition) ?: return null
+  val fromEntry = stitch(backwardGraph, meet.backwardBlock, meet.backwardCondition) ?: return null
+  return reversal.originalPath(fromEntry) + toError
+}
+
+private const val STITCH_TRACE_LINES = 8
+
+private fun stitchViolationPath(
   solverFactory: SolverFactory,
   logger: Logger,
+  stitch: (Solver) -> List<XcfaEdge>?,
 ): List<XcfaEdge>? =
   try {
     withSolverConstructionLock { solverFactory.createSolver() }
-      .use { solver -> stitchViolationPath(blockGraph, witnesses, initial, solver) }
+      .use(stitch)
       .also {
-        if (it == null) logger.write(Logger.Level.INFO, "DSS: no violation path to stitch\n")
+        if (it == null) logger.write(Logger.Level.RESULT, "DSS: no violation path to stitch\n")
       }
   } catch (e: Exception) {
-    logger.write(Logger.Level.INFO, "DSS: stitching the violation path failed: %s\n", e)
+    logger.write(
+      Logger.Level.RESULT,
+      "DSS: stitching the violation path failed: %s\n",
+      e.stackTraceToString().lines().take(STITCH_TRACE_LINES).joinToString("\n"),
+    )
     null
   }
 
@@ -319,40 +621,5 @@ private fun getDssWorkerLauncher(
       .redirectOutput(ProcessBuilder.Redirect.DISCARD)
       .redirectError(ProcessBuilder.Redirect.INHERIT)
       .start()
-  }
-}
-
-/** The `--backend`s that check error-location reachability of a single procedure. */
-private val DSS_CHECKER_BACKENDS =
-  setOf(Backend.CEGAR, Backend.BMC, Backend.KIND, Backend.IMC, Backend.KINDIMC, Backend.BOUNDED)
-
-/** The default [XcfaConfig] of [backend], as `--backend` [backend] would build it. */
-private fun getDefaultConfig(backend: Backend): XcfaConfig<*, *> {
-  val config = XcfaConfig<SpecFrontendConfig, SpecBackendConfig>()
-  config.backendConfig.backend = backend
-  config.backendConfig.createSpecConfig()
-  return config
-}
-
-/** Discards the initial precision; the unchecked cast is safe, as the trace is only read. */
-@Suppress("UNCHECKED_CAST")
-private fun adaptBoundedChecker(
-  inner:
-    SafetyChecker<LocationInvariants, Trace<XcfaState<PtrState<ExplState>>, XcfaAction>, UnitPrec>
-): XcfaChecker = SafetyChecker { _ ->
-  inner.check() as SafetyResult<LocationInvariants, Trace<XcfaState<PtrState<*>>, XcfaAction>>
-}
-
-/** Demotes block analysis output, so their `SafetyResult` lines aren't taken as the verdict. */
-private class BlockAnalysisLogger(private val delegate: Logger) : Logger {
-  override fun write(level: Logger.Level, pattern: String, vararg objects: Any?): Logger {
-    val demoted =
-      when {
-        level == Logger.Level.DISABLE -> level
-        level <= Logger.Level.SUBSTEP -> Logger.Level.DETAIL
-        else -> Logger.Level.VERBOSE
-      }
-    delegate.write(demoted, pattern, *objects)
-    return this
   }
 }

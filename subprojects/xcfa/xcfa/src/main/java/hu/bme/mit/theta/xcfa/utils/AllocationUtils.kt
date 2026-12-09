@@ -108,10 +108,14 @@ private val mallocVars: MutableMap<XcfaBuilder, VarDecl<*>> = mutableMapOf()
 
 /**
  * The shared allocation counter. `malloc` and `alloca` hand out addresses from the same one, so
- * that a heap block and a stack block can never be given the same base.
+ * that a heap block and a stack block can never be given the same base. A builder made for a part
+ * of a program (DSS's blocks) gets it among the program's globals.
  */
 fun XcfaBuilder.mallocVar(parseContext: ParseContext): VarDecl<*> =
-  mallocVars.getOrPut(this) { Var(MALLOC_VAR_NAME, CPointer(null, null, parseContext).smtType) }
+  getVars().firstOrNull { it.wrappedVar.name == MALLOC_VAR_NAME }?.wrappedVar
+    ?: mallocVars.getOrPut(this) {
+      Var(MALLOC_VAR_NAME, CPointer(null, null, parseContext).smtType)
+    }
 
 /**
  * Where the allocation counter starts: past every static object. Under the multi model that is the

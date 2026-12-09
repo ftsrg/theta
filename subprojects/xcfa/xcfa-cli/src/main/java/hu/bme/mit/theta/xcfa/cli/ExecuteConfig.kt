@@ -369,6 +369,8 @@ private fun buildFrontend(
     parseContext.arithmetic = cConfig.arithmetic
     parseContext.architecture = cConfig.architecture
     parseContext.signedWraparound = cConfig.enableSignedWraparound
+    parseContext.isInlineProcedures = !cConfig.noInlining
+    parseContext.isSeparateFloatCells = cConfig.separateFloatCells
     // Yices divides integers only by constants
     parseContext.isConstantIntDivisorsOnly =
       (config.backendConfig.specConfig?.solverNames().orEmpty() +
@@ -389,6 +391,8 @@ private fun buildFrontend(
         config.inputConfig.property.inputProperty == ErrorDetection.MEMCLEANUP
     parseContext.isCheckDataRace =
       config.inputConfig.property.inputProperty == ErrorDetection.DATA_RACE
+    // DSS adds the memory-safety and overflow checks to each block, after the decomposition
+    config.inputConfig.property.instrumentPerBlock = config.backendConfig.backend == Backend.DSS
   }
 
   val xcfa =

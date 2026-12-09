@@ -60,7 +60,11 @@ class DereferenceToArrayPass : ProcedurePass {
     var zeroInitialized: Boolean = false
   }
 
-  private lateinit var arraysByType: Map<MemoryTypeKey, VarDecl<out ArrayType2D>>
+  /**
+   * Kept across runs: an instance run on the parts of one program (DSS's blocks) gives them the
+   * same arrays, and adds the arrays of a part's new types to that part.
+   */
+  private val arraysByType = mutableMapOf<MemoryTypeKey, VarDecl<out ArrayType2D>>()
 
   /** Returns an array from the pre-generated lookup of types */
   private val <A : Type, O : Type, T : Type> Dereference<A, O, T>.arrays:
@@ -99,17 +103,15 @@ class DereferenceToArrayPass : ProcedurePass {
   }
 
   override fun run(builder: XcfaProcedureBuilder): XcfaProcedureBuilder {
-    if (!::arraysByType.isInitialized) {
-      val arrays = mutableMapOf<MemoryTypeKey, VarDecl<out ArrayType2D>>()
-      val types = mutableSetOf<MemoryTypeKey>()
-      builder.parent.getProcedures().forEach { p ->
-        p.getEdges().forEach { e ->
-          e.label.dereferences.forEach { deref -> types.add(deref.memoryTypeKey) }
-        }
+    val types = linkedSetOf<MemoryTypeKey>()
+    builder.parent.getProcedures().forEach { p ->
+      p.getEdges().forEach { e ->
+        e.label.dereferences.forEach { deref -> types.add(deref.memoryTypeKey) }
       }
-      types.forEach { arrays[it] = createArray(it, builder.parent) }
-      arraysByType = arrays
     }
+    types
+      .filter { it !in arraysByType }
+      .forEach { arraysByType[it] = createArray(it, builder.parent) }
 
     builder.getEdges().toList().forEach { edge ->
       val newLabel = edge.label.replaceDereferences(builder.parent)

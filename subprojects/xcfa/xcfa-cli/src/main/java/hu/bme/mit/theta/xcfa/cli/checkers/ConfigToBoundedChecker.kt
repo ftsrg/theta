@@ -72,6 +72,7 @@ fun getBoundedChecker(
       kindEnabled = { !boundedConfig.indConfig.disable },
       logger = logger,
       needProof = true,
+      interpolateProof = boundedConfig.interpolateProof,
     )
   }
 
@@ -86,6 +87,7 @@ fun getBoundedChecker(
     boundedConfig.bmcConfig.bmcSolver,
     boundedConfig.bmcConfig.validateBMCSolver,
     boundedConfig.blockEncoding,
+    boundedConfig.blockEncodingKeepsExits,
   )
 }
 
@@ -100,6 +102,7 @@ internal fun getPipelineChecker(
   cegarSolver: String = "Z3",
   cegarSolverValidate: Boolean = false,
   blockEncoding: Boolean = false,
+  blockEncodingKeepsExits: Boolean = false,
 ): XcfaPipelineChecker<PredState> {
   val passes = mutableListOf<MonolithicExprPass<PredState>>()
   if (config.inputConfig.property.verifiedProperty == ErrorDetection.TERMINATION) {
@@ -126,6 +129,7 @@ internal fun getPipelineChecker(
     config.outputConfig.acceptUnreliableSafe,
     blockEncoding = blockEncoding,
     quantifiedInvariants = config.frontendConfig.inputType == InputType.SVLIB,
+    blockEncodingKeepsExits = blockEncodingKeepsExits,
   )
 }
 
