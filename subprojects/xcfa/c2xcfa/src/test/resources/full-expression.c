@@ -1,4 +1,6 @@
+#include <stdatomic.h>
 extern int __VERIFIER_nondet_int(void);
+atomic_int a;
 int main() {
   int x = __VERIFIER_nondet_int();
   while (x > 0 && x < 10) { // full expression: x > 0 && x < 10
@@ -9,5 +11,6 @@ int main() {
     return 1;
   }
   int y = x * 3; // full expression: x * 3
-  return y + 2; // full expression: y + 2
+  atomic_store(&a, y + 1); // full expression: atomic_store(&a, y + 1)
+  return y + a; // full expression: y + a
 }

@@ -41,6 +41,7 @@ import hu.bme.mit.theta.xcfa.model.AtomicEndLabel
 import hu.bme.mit.theta.xcfa.model.InvokeLabel
 import hu.bme.mit.theta.xcfa.model.NopLabel
 import hu.bme.mit.theta.xcfa.model.SequenceLabel
+import hu.bme.mit.theta.xcfa.model.StmtLabel
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
 import hu.bme.mit.theta.xcfa.model.XcfaLabel
 import hu.bme.mit.theta.xcfa.model.XcfaProcedureBuilder
@@ -174,7 +175,16 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
           val first = (it.label as SequenceLabel).labels[0]
           if (predicate(first)) {
             val invoke = first as InvokeLabel
-            val labels = lower(invoke, builder)
+            // the lowered labels keep the call's source position, which witness waypoints match
+            val labels =
+              lower(invoke, builder).map {
+                when (it) {
+                  is StmtLabel -> it.copy(metadata = invoke.metadata)
+                  is AtomicBeginLabel -> it.copy(metadata = invoke.metadata)
+                  is AtomicEndLabel -> it.copy(metadata = invoke.metadata)
+                  else -> it
+                }
+              }
             builder.addEdge(
               XcfaEdge(it.source, it.target, SequenceLabel(labels), it.label.metadata)
             )
