@@ -323,6 +323,7 @@ ptr_load_plus_index_arg_unsafe.c	bitvector	ILP32	UNSAFE	a pointer loaded from me
 ptr_load_plus_index_arg_unsafe.c	bitvector	ILP32	UNSAFE	a pointer loaded from memory plus an index is passed with its offset	flat
 ptr_recursive_mid_object_arg_unsafe.c	bitvector	ILP32	UNSAFE	a mid-object address passed through recursion keeps its offset	flat
 ptr_callee_struct_step_safe.c	bitvector	ILP32	SAFE	p++ on a one-field struct pointer in a callee moves one element	multi
+global_shift_dimension.c	efficient	LP64	SAFE	a global array dimension with a shift, before the arithmetic is chosen
 ptr_callee_struct_step_safe.c	bitvector	ILP32	SAFE	p++ on a one-field struct pointer in a callee moves one element	flat
 ptr_callee_struct_step_unsafe.c	bitvector	ILP32	UNSAFE	p++ on a one-field struct pointer in a callee moves one element	multi
 ptr_callee_struct_step_unsafe.c	bitvector	ILP32	UNSAFE	p++ on a one-field struct pointer in a callee moves one element	flat

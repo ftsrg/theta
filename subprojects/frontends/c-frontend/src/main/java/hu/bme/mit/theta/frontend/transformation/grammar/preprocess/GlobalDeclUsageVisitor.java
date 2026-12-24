@@ -22,6 +22,7 @@ import hu.bme.mit.theta.common.Tuple2;
 import hu.bme.mit.theta.frontend.transformation.grammar.IncludeHandlingCBaseVisitor;
 import hu.bme.mit.theta.frontend.transformation.grammar.type.DeclarationVisitor;
 import hu.bme.mit.theta.frontend.transformation.model.declaration.CDeclaration;
+import hu.bme.mit.theta.frontend.transformation.model.types.simple.CSimpleType;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -57,11 +58,19 @@ public class GlobalDeclUsageVisitor extends IncludeHandlingCBaseVisitor<List<CDe
 
     @Override
     public List<CDeclaration> visitGlobalDeclaration(CParser.GlobalDeclarationContext ctx) {
-        List<CDeclaration> declarations =
-                declarationVisitor.getDeclarations(
-                        ctx.declaration().declarationSpecifiers(),
-                        ctx.declaration().initDeclaratorList(),
-                        false);
+        List<CDeclaration> declarations;
+        try {
+            declarations =
+                    declarationVisitor.getDeclarations(
+                            ctx.declaration().declarationSpecifiers(),
+                            ctx.declaration().initDeclaratorList(),
+                            false);
+        } catch (RuntimeException e) {
+            // Only the names are needed here; the declaration itself may not be buildable yet
+            // (e.g., a shift in an array dimension before the arithmetic is chosen).
+            declarations = namesOnly(ctx.declaration());
+            if (declarations == null) throw e;
+        }
         Map<CDeclaration, GlobalDeclarationLevel> declarationLevel =
                 withDeclarationLevel(ctx, declarations);
         for (CDeclaration declaration : declarations) {
@@ -111,6 +120,41 @@ public class GlobalDeclUsageVisitor extends IncludeHandlingCBaseVisitor<List<CDe
                 super.visitGlobalDeclaration(ctx);
                 current = null;
             }
+        }
+        return null;
+    }
+
+    /** The declared names of [declaration] with its specifier type, or null if not plain. */
+    private List<CDeclaration> namesOnly(CParser.DeclarationContext declaration) {
+        if (declaration.initDeclaratorList() == null) return null;
+        final CSimpleType type =
+                declaration.declarationSpecifiers().accept(declarationVisitor.getTypeVisitor());
+        if (type == null) return null;
+        final List<CDeclaration> ret = new ArrayList<>();
+        for (CParser.InitDeclaratorContext initDeclarator :
+                declaration.initDeclaratorList().initDeclarator()) {
+            final String name = declaredName(initDeclarator.declarator().directDeclarator());
+            if (name == null) return null;
+            final CDeclaration cDeclaration = new CDeclaration(name);
+            cDeclaration.setType(type);
+            ret.add(cDeclaration);
+        }
+        return ret;
+    }
+
+    private static String declaredName(CParser.DirectDeclaratorContext ctx) {
+        if (ctx instanceof CParser.DirectDeclaratorIdContext id) {
+            return id.Identifier().getText();
+        } else if (ctx instanceof CParser.DirectDeclaratorBracesContext braces) {
+            return declaredName(braces.declarator().directDeclarator());
+        } else if (ctx instanceof CParser.DirectDeclaratorArray1Context array) {
+            return declaredName(array.directDeclarator());
+        } else if (ctx instanceof CParser.DirectDeclaratorArray2Context array) {
+            return declaredName(array.directDeclarator());
+        } else if (ctx instanceof CParser.DirectDeclaratorArray3Context array) {
+            return declaredName(array.directDeclarator());
+        } else if (ctx instanceof CParser.DirectDeclaratorArray4Context array) {
+            return declaredName(array.directDeclarator());
         }
         return null;
     }
