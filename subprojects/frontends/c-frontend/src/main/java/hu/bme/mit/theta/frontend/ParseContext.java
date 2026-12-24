@@ -89,6 +89,9 @@ public class ParseContext {
 
     private boolean deallocation = false;
 
+    /** Whether an allocation may fail and return NULL; read by the XCFA allocation passes. */
+    private boolean mallocMayFail = true;
+
     // Which cells of a memory object (keyed by its compile-time base id) are `_Atomic`, so that the
     // data-race check can exclude accesses to them. `_Atomic` is a property of the accessed *cell*
     // --
@@ -150,6 +153,14 @@ public class ParseContext {
 
     public void setDeallocation(boolean deallocation) {
         this.deallocation = deallocation;
+    }
+
+    public boolean isMallocMayFail() {
+        return mallocMayFail;
+    }
+
+    public void setMallocMayFail(boolean mallocMayFail) {
+        this.mallocMayFail = mallocMayFail;
     }
 
     public boolean isCheckMemsafety() {

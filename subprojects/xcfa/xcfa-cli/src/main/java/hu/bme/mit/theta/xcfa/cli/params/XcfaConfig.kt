@@ -236,6 +236,15 @@ data class CFrontendConfig(
         " overflow detection (no-overflow).",
   )
   var enableSignedWraparound: Boolean = false,
+  @Parameter(
+    names = ["--malloc-may-fail"],
+    arity = 1,
+    description =
+      "Whether malloc, calloc and realloc may nondeterministically fail and return NULL, as C" +
+        " allows (true, the default). With false, an allocation always succeeds; calloc still" +
+        " returns NULL when its size computation overflows.",
+  )
+  var mallocMayFail: Boolean = true,
 ) : SpecFrontendConfig {
 
   /**

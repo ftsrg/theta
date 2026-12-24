@@ -91,7 +91,8 @@ private const val MAX_HEAP_ELEMENTS = 64
  * member is a sub-object when the program frees memory. The type is the one the result is first
  * bound to; a block later used as an unrelated struct type is not covered.
  *
- * Either call may also fail and return NULL (C11 7.22.3), leaving a reallocated block intact.
+ * Either call may also fail and return NULL (C11 7.22.3), leaving a reallocated block intact,
+ * unless [ParseContext.isMallocMayFail] is off.
  *
  * Requires the ProcedureBuilder be `deterministic`.
  */
@@ -123,6 +124,10 @@ class MallocFunctionPass(val parseContext: ParseContext) : ProcedurePass {
           val labels =
             if (isMalloc(invokeLabel)) allocate(builder, invokeLabel, mallocVar)
             else reallocate(builder, invokeLabel)
+          if (!parseContext.isMallocMayFail) {
+            builder.addEdge(XcfaEdge(e.source, e.target, SequenceLabel(labels), e.metadata))
+            return@forEach
+          }
           // Branches must start with an assume, so the outcome is a havoced flag.
           val fails = failureFlag(builder)
           val choice =
