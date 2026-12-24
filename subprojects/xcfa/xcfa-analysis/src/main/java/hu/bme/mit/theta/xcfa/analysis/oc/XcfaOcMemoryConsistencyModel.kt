@@ -45,6 +45,7 @@ enum class XcfaOcMemoryConsistencyModel(internal val model: OcMemoryModel) {
   WSC(OcPpoMemoryModel(OcPpoModel.WSC)),
   TSO(OcPpoMemoryModel(OcPpoModel.TSO)),
   PSO(OcPpoMemoryModel(OcPpoModel.PSO)),
+  RC11(Rc11MemoryModel),
 }
 
 /**

@@ -73,8 +73,8 @@ internal fun closePo(events: Collection<E>, pos: List<R>): Map<E, BitSet> {
 internal class LocalDefinition(val guard: Set<Expr<BoolType>>, val value: Expr<*>?)
 
 /**
- * Removes the rf and ws candidates no consistent execution can use, under SC or TSO: it relies
- * only on coherence and on an acyclic po ∪ rf, see `CandidatePruning.lean`.
+ * Removes the rf and ws candidates no consistent execution can use, under SC, TSO or RC11: it
+ * relies only on coherence and on an acyclic po ∪ rf.
  *
  * Computes the least fixpoint of the values of every constant, so that addresses flowing through
  * locals and memory become known. Least, because po and rf are acyclic: by induction on an
