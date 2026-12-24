@@ -201,6 +201,7 @@ ternary_overflow_guard.c	efficient	ILP32	SAFE:no-overflow	an overflow in the uns
 ternary_overflow_taken.c	efficient	ILP32	UNSAFE:no-overflow	an overflow in the selected operand of ?: is still reported
 ternary_overflow_guard_bv.c	bitvector	ILP32	SAFE:no-overflow	an overflow in the unselected operand of ?: is not reported (bitvector)
 atomic_flag_builtins.c	efficient	LP64	SAFE	__atomic_test_and_set/__atomic_clear, the atomic_flag operations (on the struct's flag byte) and the lock-free queries
+compound_literal_global.c	efficient	LP64	SAFE	a global initialized by a compound literal of its own type
 atomic_pointer_step.c	efficient	LP64	SAFE	GCC __atomic_* add/sub step a pointer by bytes, C11 atomic_fetch_add/sub by elements
 atomic_user_defined.c	efficient	LP64	SAFE	a defined function named like a C11 atomic operation is called, not modelled
 sizeof_long_double.c	efficient	LP64	SAFE	sizeof(long double) is the binary128 width (16 bytes)

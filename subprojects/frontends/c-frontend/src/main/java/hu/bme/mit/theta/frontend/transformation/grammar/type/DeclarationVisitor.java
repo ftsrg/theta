@@ -213,6 +213,16 @@ public class DeclarationVisitor extends IncludeHandlingCBaseVisitor<CDeclaration
                                             "cType",
                                             declaredType);
                         }
+                    } else if (sameTypeCompoundLiteral(
+                                    context.initializer().assignmentExpression(),
+                                    declaration.getActualType())
+                            instanceof CParser.InitializerListContext initializerList) {
+                        // `T x = (T){ ... };` initializes x exactly as `T x = { ... };` does. Read
+                        // as an expression it is a whole-aggregate copy from an unnamed object,
+                        // which a global cannot be initialized with (the bytes model refuses it).
+                        initializerExpression =
+                                buildInitializerList(initializerList, declaration.getActualType())
+                                        .braced();
                     } else {
                         // `char s[8] = "ab"` is an aggregate initializer written without braces,
                         // and it is the only initializer form whose contents the expression path
@@ -854,5 +864,28 @@ public class DeclarationVisitor extends IncludeHandlingCBaseVisitor<CDeclaration
         }
         return functionVisitor.inFullExpression(
                 initializer, () -> initializer.assignmentExpression().accept(functionVisitor));
+    }
+
+    /**
+     * The braced list of [expression] if it is nothing but a struct or union compound literal `(T){
+     * ... }` of [declared] type, null otherwise.
+     */
+    private CParser.InitializerListContext sameTypeCompoundLiteral(
+            CParser.AssignmentExpressionContext expression, CComplexType declared) {
+        if (!(declared instanceof CStruct) || expression == null) return null;
+        org.antlr.v4.runtime.tree.ParseTree node = expression;
+        // down through the rules that only wrap their single child
+        while (!(node instanceof CParser.PrimaryExpressionTypeInitializerContext)) {
+            if (node.getChildCount() != 1
+                    || !(node.getChild(0) instanceof org.antlr.v4.runtime.ParserRuleContext)) {
+                return null;
+            }
+            node = node.getChild(0);
+        }
+        final var literal = (CParser.PrimaryExpressionTypeInitializerContext) node;
+        if (literal.bracedPrimaryExpression().initializerList() == null) return null;
+        final CSimpleType type = literal.castDeclarationSpecifierList().accept(typeVisitor);
+        if (type == null || !declared.equals(type.getActualType())) return null;
+        return literal.bracedPrimaryExpression().initializerList();
     }
 }
