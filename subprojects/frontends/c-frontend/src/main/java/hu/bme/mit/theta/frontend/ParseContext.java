@@ -21,6 +21,7 @@ import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArithmeticTyp
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.MemoryModelType;
 import hu.bme.mit.theta.frontend.transformation.CStmtCounter;
 import hu.bme.mit.theta.frontend.transformation.grammar.preprocess.ArithmeticTrait;
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType;
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray;
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CStruct;
 import java.math.BigInteger;
@@ -128,6 +129,8 @@ public class ParseContext {
     private final Map<CStruct, Set<String>> accessedMembers = new LinkedHashMap<>();
     private boolean everyMemberAccessed = false;
     private boolean aggregateMemberCopied = false;
+    // Types of the aggregate members whose address is taken (structurally compared).
+    private final Set<CComplexType> addressedSubObjectTypes = new LinkedHashSet<>();
 
     public Map<String, Integer> getSourceTraits() {
         return sourceTraits;
@@ -413,6 +416,15 @@ public class ParseContext {
     /** Records that a struct holding an aggregate member is copied member by member. */
     public void markAggregateMemberCopied() {
         aggregateMemberCopied = true;
+    }
+
+    /** Records that the address of a struct, union or array member of type [type] is taken. */
+    public void markSubObjectAddressed(CComplexType type) {
+        addressedSubObjectTypes.add(type);
+    }
+
+    public Set<CComplexType> getAddressedSubObjectTypes() {
+        return addressedSubObjectTypes;
     }
 
     /**

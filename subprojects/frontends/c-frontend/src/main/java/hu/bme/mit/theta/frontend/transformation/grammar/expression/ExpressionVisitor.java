@@ -1748,6 +1748,11 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
                                 .getMetadata()
                                 .getMetadataValue(originalOperand, BitfieldSlice.PACKED_CELL)
                                 .isEmpty()) {
+                    // Such a member may be an object of its own; VoidPointerViews refuses viewing
+                    // a pointer into it as another type (e.g. container_of).
+                    if (originalOperand instanceof Dereference<?, ?, ?>) {
+                        parseContext.markSubObjectAddressed(ampType);
+                    }
                     final Expr<?> address = Pos(originalOperand);
                     parseContext
                             .getMetadata()

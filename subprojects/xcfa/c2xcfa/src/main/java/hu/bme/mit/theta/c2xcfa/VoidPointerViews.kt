@@ -49,6 +49,7 @@ import hu.bme.mit.theta.xcfa.model.StmtLabel
 import hu.bme.mit.theta.xcfa.model.XcfaBuilder
 import hu.bme.mit.theta.xcfa.model.XcfaLabel
 import hu.bme.mit.theta.xcfa.model.XcfaProcedureBuilder
+import hu.bme.mit.theta.xcfa.passes.memory.UnsupportedPointerSplitException
 
 /**
  * Refuses, under the cell memory models, a program that may view one object both through a
@@ -61,6 +62,11 @@ import hu.bme.mit.theta.xcfa.model.XcfaProcedureBuilder
  * between the two, throws [RequiresByteAddressedMemoryException], so the program is rebuilt under
  * `bytes`. An integer variable that is assigned an address is a `void *` place too. Pointers punned
  * through unions are not followed.
+ *
+ * Viewing a pointer into a member that is an object of its own (any member under `multi`, a union
+ * member under `flat`) as another type, as `container_of` does, throws
+ * [UnsupportedPointerSplitException] under `multi` and [RequiresByteAddressedMemoryException] under
+ * `flat`.
  */
 internal class VoidPointerViews(
   private val parseContext: ParseContext,
@@ -76,11 +82,17 @@ internal class VoidPointerViews(
   private sealed interface Target {
     data object Void : Target
 
-    data class Typed(val view: View) : Target
+    data class Typed(val view: View, val type: CComplexType) : Target
   }
 
   private val parent = ArrayList<Int>()
   private val views = ArrayList<MutableSet<View>>()
+  private val inTypes = ArrayList<MutableSet<CComplexType>>()
+  private val outTypes = ArrayList<MutableSet<CComplexType>>()
+  /** Pointee type pairs of the direct conversions between typed pointers. */
+  private val typedViews = LinkedHashSet<Pair<CComplexType, CComplexType>>()
+  /** Types of the sub-objects whose address is used as a value. */
+  private val subObjects = LinkedHashSet<CComplexType>(parseContext.addressedSubObjectTypes)
   private val varGroups = LinkedHashMap<VarDecl<*>, Int>()
   private val memory = fresh()
   private val stored = fresh()
@@ -114,6 +126,39 @@ internal class VoidPointerViews(
           " another object pointer, which the cell memory models cannot relate."
       )
     }
+    checkSubObjectViews()
+  }
+
+  private fun checkSubObjectViews() {
+    val inside = closure(subObjects)
+    val viewed =
+      typedViews.any { (from, to) -> from in inside && to != from } ||
+        parent.indices.any { group ->
+          find(group) == group &&
+            inTypes[group].any { from -> from in inside && outTypes[group].any { it != from } }
+        }
+    if (!viewed) return
+    val message =
+      "A pointer that may point into a struct, union or array member that is an object of its" +
+        " own is viewed as a pointer to another type."
+    if (parseContext.memoryModel.flatAddressing())
+      throw RequiresByteAddressedMemoryException(message)
+    throw UnsupportedPointerSplitException(message)
+  }
+
+  /** The types of [types] and of everything they contain. */
+  private fun closure(types: Set<CComplexType>): Set<CComplexType> {
+    val result = LinkedHashSet<CComplexType>()
+    val queue = ArrayDeque(types)
+    while (queue.isNotEmpty()) {
+      val type = queue.removeFirst()
+      if (!result.add(type)) continue
+      when (type) {
+        is CStruct -> type.fields.forEach { queue.add(it.get2()) }
+        is CArray -> queue.add(type.embeddedType)
+      }
+    }
+    return result
   }
 
   private fun allLabels(label: XcfaLabel): List<XcfaLabel> =
@@ -232,7 +277,8 @@ internal class VoidPointerViews(
   /** The pointer-valued operands of an integer expression, such as `(unsigned long)&x + 8`. */
   private fun addressesIn(expr: Expr<*>): List<Expr<*>> =
     when {
-      expr.type is BoolType || expr is Dereference<*, *, *> -> emptyList()
+      expr.type is BoolType || (expr is Dereference<*, *, *> && subObjectType(expr) !is CArray) ->
+        emptyList()
       target(expr) != null -> listOf(expr)
       else -> expr.ops.flatMap(::addressesIn)
     }
@@ -252,10 +298,26 @@ internal class VoidPointerViews(
 
   /** A [value] used as a pointer to [to]: a view of whatever a `void *` source may hold. */
   private fun convert(to: Target.Typed, value: Expr<*>, exact: Boolean = true) {
+    arithmeticBase(value)?.let { convert(to, it, exact) }
     when (val from = target(value)) {
-      Target.Void -> add(groupOf(value), to.view)
-      is Target.Typed -> if (exact && from.view != to.view) refuseDirect(value)
-      null -> {}
+      Target.Void ->
+        groupOf(value).let { group ->
+          add(group, to.view)
+          outTypes[find(group)].add(to.type)
+        }
+      is Target.Typed -> {
+        if (exact && from.view != to.view) refuseDirect(value)
+        if (exact) typedViews.add(from.type to to.type)
+      }
+      // An integer, such as `(T *)((uintptr_t)p - offset)`: the addresses it is computed from.
+      null ->
+        addressesIn(value).forEach { address ->
+          when (val source = target(address)) {
+            Target.Void -> outTypes[find(groupOf(address))].add(to.type)
+            is Target.Typed -> if (exact) typedViews.add(source.type to to.type)
+            null -> {}
+          }
+        }
     }
   }
 
@@ -263,8 +325,11 @@ internal class VoidPointerViews(
    * Every pointer conversion inside [expr]. A `void *` variable whose address is taken is also
    * written and read through memory.
    */
-  private fun conversions(expr: Expr<*>) {
-    if (expr is PosExpr<*>) {
+  private fun conversions(expr: Expr<*>, indexed: Boolean = false) {
+    // `&s.m` of an aggregate member is its base, not a conversion
+    if (
+      expr is PosExpr<*> && !(expr.op is Dereference<*, *, *> && subObjectType(expr.op) != null)
+    ) {
       val to = target(expr)
       if (to is Target.Typed) convert(to, expr.op)
     }
@@ -272,14 +337,35 @@ internal class VoidPointerViews(
     if (referenced != null && target(referenced) == Target.Void) {
       union(memory, varGroup(referenced.decl as VarDecl<*>))
     }
-    expr.ops.forEach(::conversions)
+    if (expr is Dereference<*, *, *>) {
+      // A struct or array read from a cell is the base of a sub-object; unless it is accessed in
+      // place, its address is used as a value.
+      if (!indexed) subObjectType(expr)?.let { subObjects.add(it) }
+      conversions(expr.array, indexed = true)
+      conversions(expr.offset)
+    } else {
+      expr.ops.forEach { conversions(it) }
+    }
   }
+
+  /** The pointer that pointer arithmetic `(ref (deref p offset))` is computed from. */
+  private fun arithmeticBase(value: Expr<*>): Expr<*>? =
+    ((value as? Reference<*, *>)?.expr as? Dereference<*, *, *>)?.array
+
+  private fun subObjectType(expr: Expr<*>): CComplexType? =
+    (parseContext.metadata.getMetadataValue(expr, "cType").orElse(null) as? CComplexType)?.takeIf {
+      it is CStruct || it is CArray
+    }
 
   /** Records that [value] may be stored in a `void *` place of [group]. */
   private fun flowInto(group: Int, value: Expr<*>) {
+    arithmeticBase(value)?.let { flowInto(group, it) }
     when (val from = target(value)) {
       Target.Void -> union(group, groupOf(value))
-      is Target.Typed -> add(group, from.view)
+      is Target.Typed -> {
+        add(group, from.view)
+        inTypes[find(group)].add(from.type)
+      }
       null -> {}
     }
   }
@@ -291,7 +377,7 @@ internal class VoidPointerViews(
         when (target(value.op)) {
           Target.Void -> groupOf(value.op)
           is Target.Typed -> fresh().also { flowInto(it, value.op) }
-          null -> fresh()
+          null -> fresh().also { group -> addressesIn(value.op).forEach { flowInto(group, it) } }
         }
       is RefExpr<*> -> varGroup(value.decl as VarDecl<*>)
       is Dereference<*, *, *> -> memory
@@ -315,7 +401,8 @@ internal class VoidPointerViews(
         is CArray -> type.embeddedType
         else -> return null
       }
-    return if (pointee == null || pointee is CVoid) Target.Void else Target.Typed(view(pointee))
+    return if (pointee == null || pointee is CVoid) Target.Void
+    else Target.Typed(view(pointee), pointee)
   }
 
   private fun view(type: CComplexType): View =
@@ -342,6 +429,8 @@ internal class VoidPointerViews(
   private fun fresh(): Int {
     parent.add(parent.size)
     views.add(mutableSetOf())
+    inTypes.add(mutableSetOf())
+    outTypes.add(mutableSetOf())
     return parent.size - 1
   }
 
@@ -363,6 +452,8 @@ internal class VoidPointerViews(
     if (ra == rb) return
     parent[rb] = ra
     views[ra].addAll(views[rb])
+    inTypes[ra].addAll(inTypes[rb])
+    outTypes[ra].addAll(outTypes[rb])
   }
 
   private fun add(group: Int, view: View) {
