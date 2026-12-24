@@ -103,6 +103,9 @@ internal class XcfaEvent(
   /** A memory access that may access atomic data (which has no access mode). */
   var atomicCell: Boolean = false
 
+  /** An access of an `_Atomic` variable, which is `seq_cst` without a tag. */
+  var atomicVar: Boolean = false
+
   init {
     check((array == null && offset == null) || (array != null && offset != null)) {
       "Array and offset expressions must be both null or both non-null."

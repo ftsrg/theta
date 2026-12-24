@@ -72,9 +72,11 @@ internal interface OcMemoryModel {
 /** A model given by its preserved program order alone, decided by the [OcDecisionProcedureType]. */
 internal class OcPpoMemoryModel(override val ppoModel: OcPpoModel) : OcMemoryModel {
 
-  // fences order only what the preserved program order relaxes
+  // the C11 orders matter only where the preserved program order relaxes
   override val eventGraphOptions =
-    ppoModel.relaxed.isNotEmpty().let { EventGraphOptions(c11Fences = it, rmwFences = it) }
+    ppoModel.relaxed.isNotEmpty().let {
+      EventGraphOptions(c11Fences = it, rmwFences = it, atomicCells = it, atomicVars = it)
+    }
 
   override val spinLoopEffects = true
 
@@ -106,5 +108,6 @@ internal class OcPpoMemoryModel(override val ppoModel: OcPpoModel) : OcMemoryMod
     return decisionProcedure.checker(solverFactory, ppoModel)
   }
 
-  override fun inexact(events: Collection<E>, program: XCFA, tags: String?): String? = null
+  override fun inexact(events: Collection<E>, program: XCFA, tags: String?): String? =
+    if (ppoModel.relaxed.isEmpty()) null else c11Inexact(events, tags)
 }

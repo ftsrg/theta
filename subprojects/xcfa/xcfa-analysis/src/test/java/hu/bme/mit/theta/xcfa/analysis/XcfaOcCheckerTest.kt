@@ -29,6 +29,7 @@ import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.analysis.oc.AutoConflictFinderConfig
 import hu.bme.mit.theta.xcfa.analysis.oc.OcDecisionProcedureType
 import hu.bme.mit.theta.xcfa.analysis.oc.XcfaOcChecker
+import hu.bme.mit.theta.xcfa.analysis.oc.XcfaOcMemoryConsistencyModel
 import hu.bme.mit.theta.xcfa.analysis.oc.XcfaToEventGraph
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.passes.memory.PtrSizeToMemoryPass
@@ -165,6 +166,7 @@ class XcfaOcCheckerTest {
     forceUnrollBoundEnd: Int = -1,
     arithmetic: ArithmeticType = ArithmeticType.efficient,
     memoryModel: MemoryModelType = MemoryModelType.multi,
+    ocMemoryModel: XcfaOcMemoryConsistencyModel = XcfaOcMemoryConsistencyModel.SC,
   ): SafetyResult<*, *> {
     val (xcfa, parseContext) = parse(program, property, arithmetic, memoryModel)
     return XcfaOcChecker(
@@ -179,6 +181,7 @@ class XcfaOcCheckerTest {
         autoConflictBound = -1,
         forceUnrollBoundEnd = forceUnrollBoundEnd,
         maxExitQueries = maxExitQueries,
+        memoryModel = ocMemoryModel,
       )
       .check(null)
   }
@@ -271,6 +274,34 @@ class XcfaOcCheckerTest {
     val result = check(program, property, OcDecisionProcedureType.IDL, memoryModel = memoryModel)
     Assertions.assertEquals(safe, result.isSafe)
     Assertions.assertEquals(!safe, result.isUnsafe)
+  }
+
+  /** Under hardware models, C11 orders keep stores before later loads, and unknown orders fail. */
+  @ParameterizedTest
+  @CsvSource(
+    "/51sb_plain_unsafe.c,TSO,UNSAFE",
+    "/51sb_plain_unsafe.c,PSO,UNSAFE",
+    "/51sb_atomic_safe.c,TSO,SAFE",
+    "/51sb_atomic_safe.c,PSO,SAFE",
+    "/51sb_seq_cst_safe.c,TSO,SAFE",
+    "/51sb_seq_cst_safe.c,PSO,SAFE",
+    "/51sb_dynamic_order.c,TSO,UNKNOWN",
+    "/51sb_dynamic_order.c,PSO,UNKNOWN",
+    "/51sb_dynamic_order.c,SC,SAFE",
+  )
+  fun testStoreBuffering(
+    program: String,
+    memoryModel: XcfaOcMemoryConsistencyModel,
+    verdict: String,
+  ) {
+    val result = check(program, property, OcDecisionProcedureType.IDL, ocMemoryModel = memoryModel)
+    val actual =
+      when {
+        result.isSafe -> "SAFE"
+        result.isUnsafe -> "UNSAFE"
+        else -> "UNKNOWN"
+      }
+    Assertions.assertEquals(verdict, actual)
   }
 
   /** A write under a guard bounding its value, like `if (n >= 0) head = n`, writes only those. */

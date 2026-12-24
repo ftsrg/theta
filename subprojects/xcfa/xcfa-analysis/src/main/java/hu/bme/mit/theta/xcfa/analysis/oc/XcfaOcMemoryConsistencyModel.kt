@@ -52,6 +52,8 @@ enum class XcfaOcMemoryConsistencyModel(internal val model: OcMemoryModel) {
  * Whether the order of unit `i` before unit `j` is kept for the C11 orders of their accesses, in a
  * hardware model that relaxes store-to-load (and with [storeReorder] store-to-store) order: a
  * `seq_cst` fence or store orders both ways (mfence, xchg), a release store keeps earlier units.
+ * Untagged stores of `_Atomic` variables are `seq_cst`; the orders weaker than C11 are
+ * [c11Inexact].
  */
 internal fun c11Pinned(
   events: Map<VarDecl<*>, Map<Int, List<E>>>,
@@ -69,7 +71,7 @@ internal fun c11Pinned(
             error("Feature not supported by OC checker: release fence under store reordering.")
         } else if (e.type == WRITE) {
           val tags = c11Tags(e)
-          if (tags.any { it.sc }) full.set(e.clkId)
+          if (tags.any { it.sc } || tags.isEmpty() && e.atomicVar) full.set(e.clkId)
           else if (storeReorder && tags.any { it.release }) release.set(e.clkId)
         }
       }
@@ -90,3 +92,13 @@ internal fun c11Tags(e: E): List<C11AccessMode> =
       .filterIsInstance<AtomicBeginLabel>()
       .mapNotNull { it.metadata as? C11AccessMode }
       .filter { it.location == e.const.varDecl }
+
+/**
+ * Why an execution of [events] a hardware model allows may not be allowed under the C11 orders of
+ * the program (inexact builtin [tags], stores to atomic memory), or null if they are exact.
+ */
+internal fun c11Inexact(events: Collection<E>, tags: String?): String? =
+  tags
+    ?: events
+      .firstOrNull { it.type == WRITE && it.array != null && it.atomicCell }
+      ?.let { "atomic memory store ${it.const}" }

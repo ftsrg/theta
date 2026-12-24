@@ -86,6 +86,8 @@ internal data class EventGraphOptions(
   val conditionalWrites: Boolean = false,
   /** Memory accesses note whether they may access atomic data ([XcfaEvent.atomicCell]). */
   val atomicCells: Boolean = false,
+  /** Accesses note whether they are of an `_Atomic` variable ([XcfaEvent.atomicVar]). */
+  val atomicVars: Boolean = false,
 )
 
 internal class XcfaToEventGraph(
@@ -180,6 +182,9 @@ internal class XcfaToEventGraph(
 
   private val racingGlobals: Set<VarDecl<*>> =
     xcfa.globalVars.filter { !it.threadLocal && !it.atomic }.map { it.wrappedVar }.toSet()
+
+  private val atomicGlobals: Set<VarDecl<*>> =
+    xcfa.globalVars.filter { it.atomic }.map { it.wrappedVar }.toSet()
 
   private val maxPid by lazy {
     var counter = 1
@@ -574,6 +579,7 @@ internal class XcfaToEventGraph(
       val e = E(decl.getNewIndexed(), type, guard, pid, edge, clkId)
       e.inAtomicBlock = atomicBlock != null
       e.raceCandidate = property == DATA_RACE && !inLibraryCall && d in racingGlobals
+      e.atomicVar = options.atomicVars && d in atomicGlobals
       last.forEach { po(it, e) }
       beforeConditional.forEach { po(it, e) }
       beforeConditional = listOf()
