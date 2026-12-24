@@ -2161,9 +2161,36 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
         String name = idCtx.Identifier().getText();
         VarDecl<?> variable = getVar(name);
         if (variable != null && functions.containsKey(variable)) {
-            FunctionIds.idOf(name);
+            if (!isThreadStartRoutine(ctx, name)) FunctionIds.idOf(name);
             parseContext.getMetadata().create(variable.getRef(), "isFunctionPointer", true);
         }
+    }
+
+    /**
+     * Whether [ctx] only passes function [name] (`f` or `&f`) as the start routine of a direct
+     * `pthread_create` call: the thread runtime resolves it by name, so this use alone must not
+     * make [name] a target of the indirect calls.
+     */
+    private static boolean isThreadStartRoutine(
+            org.antlr.v4.runtime.ParserRuleContext ctx, String name) {
+        org.antlr.v4.runtime.ParserRuleContext node = ctx;
+        while (node.getParent() instanceof org.antlr.v4.runtime.ParserRuleContext parent
+                && !(parent instanceof ArgumentExpressionListContext)
+                && (parent.getText().equals(name) || parent.getText().equals("&" + name))) {
+            node = parent;
+        }
+        if (!(node instanceof AssignmentExpressionContext argument)
+                || !(node.getParent() instanceof ArgumentExpressionListContext arguments)
+                || arguments.assignmentExpression().indexOf(argument) != 2
+                || !(arguments.getParent() instanceof PostfixExpressionBracesContext braces)
+                || !(braces.getParent() instanceof PostfixExpressionAccessContext access)
+                || !(access.getParent() instanceof PostfixExpressionContext call)) {
+            return false;
+        }
+        return call.pfExprs.size() == 1
+                && call.pfExprs.get(0) == access
+                && call.primaryExpression() instanceof PrimaryExpressionIdContext callee
+                && callee.Identifier().getText().equals("pthread_create");
     }
 
     /**
