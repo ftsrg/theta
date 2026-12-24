@@ -97,6 +97,12 @@ internal class XcfaEvent(
   /** The C11 fence this event stands for (a write of [C11_FENCE]). */
   var c11Fence: C11Fence? = null
 
+  /** A write that may not happen while the events program-order after it do. */
+  var conditional: Boolean = false
+
+  /** A memory access that may access atomic data (which has no access mode). */
+  var atomicCell: Boolean = false
+
   init {
     check((array == null && offset == null) || (array != null && offset != null)) {
       "Array and offset expressions must be both null or both non-null."

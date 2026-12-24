@@ -18,6 +18,8 @@ package hu.bme.mit.theta.xcfa.passes.concurrency
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.xcfa.model.AtomicBeginLabel
 import hu.bme.mit.theta.xcfa.model.MetaData
+import hu.bme.mit.theta.xcfa.model.XCFA
+import hu.bme.mit.theta.xcfa.model.XcfaBuilder
 
 /**
  * The C11 memory order of an atomic builtin ([AtomicFunctionsPass]) for the accesses of its block
@@ -50,7 +52,19 @@ data class C11AccessMode(
 
   companion object {
 
+    /** The key of [XcfaBuilder.metaData] noting why the tags are weaker than the C11 orders. */
+    const val INEXACT = "c11Inexact"
+
+    /** Why the tags of [xcfa] are weaker than C11 ([INEXACT]), or null if they are exact. */
+    fun inexact(xcfa: XCFA): String? =
+      (xcfa.procedureBuilders + xcfa.initProcedureBuilders.map { it.first })
+        .firstOrNull()
+        ?.parent
+        ?.metaData
+        ?.get(INEXACT) as? String
+
     // the C11 `memory_order` (and GCC `__ATOMIC_*`) values
+    private const val CONSUME = 1
     const val ACQUIRE = 2
     const val RELEASE = 3
     const val ACQ_REL = 4
@@ -64,6 +78,9 @@ data class C11AccessMode(
 
     /** Whether a read or write with [order] is a `seq_cst` access. */
     fun seqCst(order: Int?): Boolean = order?.and(0xffff) == SEQ_CST
+
+    /** Whether [order] is unknown or consume, which the tags weaken to relaxed. */
+    fun weakened(order: Int?): Boolean = order?.and(0xffff).let { it == null || it == CONSUME }
   }
 }
 

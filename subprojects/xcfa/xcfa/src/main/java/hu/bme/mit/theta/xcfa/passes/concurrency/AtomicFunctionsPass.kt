@@ -269,9 +269,14 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
 
   /**
    * The memory order of the builtin [name] called with [args], as a [C11AccessMode] (empty if the
-   * operated-on cell is not a plain variable, or if another pointer argument also points at it).
+   * operated-on cell is not a plain variable, or if another pointer argument also points at it). A
+   * tag weaker than the order is noted on [builder] ([C11AccessMode.INEXACT]).
    */
-  private fun accessMode(name: String, args: List<Expr<*>>): MetaData {
+  private fun accessMode(
+    name: String,
+    args: List<Expr<*>>,
+    builder: XcfaProcedureBuilder,
+  ): MetaData {
     if (name == "atomic_init") return EmptyMetaData // an initialization, not an atomic access
     val rmw =
       name in exchangeNames ||
@@ -280,8 +285,10 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
         name in fetchOldOps ||
         name in opFetchNew ||
         name in testAndSetNames
-    fun untagged(): MetaData =
-      if (rmw) C11AccessMode(null, false, false, rmw = true) else EmptyMetaData
+    fun untagged(): MetaData {
+      builder.parent.metaData[C11AccessMode.INEXACT] = "$name on a memory cell"
+      return if (rmw) C11AccessMode(null, false, false, rmw = true) else EmptyMetaData
+    }
     val location = (directVar(args[0]) as? RefExpr<*>)?.decl as? VarDecl<*> ?: return untagged()
     if (args.drop(1).any { (directVar(it) as? RefExpr<*>)?.decl == location }) return untagged()
     val explicit = name.startsWith("__atomic") || name.endsWith("_explicit")
@@ -298,11 +305,25 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
         C11AccessMode.acquires(failure)
     val release = name !in loadNames && C11AccessMode.releases(success)
     val sc = C11AccessMode.seqCst(success) && C11AccessMode.seqCst(failure)
+    if (
+      C11AccessMode.weakened(success) ||
+        C11AccessMode.weakened(failure) ||
+        C11AccessMode.acquires(success) != C11AccessMode.acquires(failure) ||
+        C11AccessMode.seqCst(success) != C11AccessMode.seqCst(failure)
+    )
+      builder.parent.metaData[C11AccessMode.INEXACT] = "$name with an order its tag weakens"
     return C11AccessMode(location, acquire, release, sc, rmw)
   }
 
-  /** The [C11Fence] of the (non-relaxed) fence [name]. */
-  private fun fenceMode(name: String, args: List<Expr<*>>): C11Fence {
+  /**
+   * The [C11Fence] of the (non-relaxed) fence [name]; an unknown or consume order is noted as
+   * inexact.
+   */
+  private fun fenceMode(
+    name: String,
+    args: List<Expr<*>>,
+    builder: XcfaProcedureBuilder,
+  ): C11Fence {
     val order =
       when (name) {
         "atomic_fence_acq" -> C11AccessMode.ACQUIRE
@@ -312,6 +333,8 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
         "atomic_fence_seq_cst" -> C11AccessMode.SEQ_CST
         else -> args.getOrNull(0)?.asConstantBigInteger()?.toInt()
       }
+    if (C11AccessMode.weakened(order))
+      builder.parent.metaData[C11AccessMode.INEXACT] = "fence $name"
     return C11Fence(
       C11AccessMode.acquires(order),
       C11AccessMode.releases(order),
@@ -326,9 +349,9 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
 
     if (name in fenceNames) {
       if (relaxedFence(name, args)) return listOf(NopLabel)
-      return atomic(listOf(), fenceMode(name, args))
+      return atomic(listOf(), fenceMode(name, args, builder))
     }
-    val mode = accessMode(name, args)
+    val mode = accessMode(name, args, builder)
 
     if (name in loadNames) {
       // ret = *p  -- a single memory read, already atomic; the block keeps it uniform.

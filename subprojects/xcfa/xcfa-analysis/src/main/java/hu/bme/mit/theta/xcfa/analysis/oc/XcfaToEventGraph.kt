@@ -76,14 +76,25 @@ private const val MIN_TABLE = 8
 /** The most addresses a havocked address is tried at (see `narrow`). */
 private const val MAX_NARROWED_DOMAIN = 200_000
 
+/** What a memory model needs in the event graph beyond the accesses of the program. */
+internal data class EventGraphOptions(
+  /** Fence events for the C11 fences ([XcfaEvent.c11Fence]). */
+  val c11Fences: Boolean = false,
+  /** A full fence event at each read-modify-write, as a locked instruction is in hardware. */
+  val rmwFences: Boolean = false,
+  /** A failed compare-exchange only reads ([XcfaEvent.conditional]). */
+  val conditionalWrites: Boolean = false,
+  /** Memory accesses note whether they may access atomic data ([XcfaEvent.atomicCell]). */
+  val atomicCells: Boolean = false,
+)
+
 internal class XcfaToEventGraph(
   private val xcfa: XCFA,
   private val parseContext: ParseContext,
   private val property: ErrorDetection,
   private val pruneCandidates: Boolean = false,
   private val dischargeDeadTargets: Boolean = false,
-  /** Fence events, for the ordering a hardware model keeps at fences. */
-  private val fences: Boolean = false,
+  private val options: EventGraphOptions = EventGraphOptions(),
 ) {
 
   init {
@@ -520,6 +531,12 @@ internal class XcfaToEventGraph(
     // accesses synthesised for a library call are not program accesses: they do not race
     private var inLibraryCall = false
 
+    /** Local copies of the reads of the current atomic block, by their SSA constants. */
+    private val blockReads = mutableMapOf<IndexedConstDecl<*>, E>()
+
+    /** The event before a conditional write, also program-order before the next event. */
+    private var beforeConditional = listOf<E>()
+
     init {
       if (addMemoryGarbage) {
         val firstEdge = thread.procedure.initLoc.outgoingEdges.first()
@@ -548,6 +565,8 @@ internal class XcfaToEventGraph(
       e.inAtomicBlock = atomicBlock != null
       e.raceCandidate = property == DATA_RACE && !inLibraryCall && d in racingGlobals
       last.forEach { po(it, e) }
+      beforeConditional.forEach { po(it, e) }
+      beforeConditional = listOf()
       inEdge = true
       val local = decl != d
       when (type) {
@@ -879,7 +898,13 @@ internal class XcfaToEventGraph(
           // an address that cannot be resolved is not known to be atomic: keep it as a candidate
           runCatching { !deref.addressesAtomicData(xcfa.globalVars, parseContext) }
             .getOrDefault(true)
+      e.atomicCell =
+        options.atomicCells &&
+          runCatching { deref.addressesAtomicData(xcfa.globalVars, parseContext) }
+            .getOrDefault(true)
       last.forEach { po(it, e) }
+      beforeConditional.forEach { po(it, e) }
+      beforeConditional = listOf()
       inEdge = true
       when (type) {
         // only same-partition writes can be observed (see MemoryTypeKey)
@@ -1084,6 +1109,8 @@ internal class XcfaToEventGraph(
             firstLabel = false
           }
 
+          last = last + beforeConditional
+          beforeConditional = listOf()
           edgeGuards[pid to edge] = guard.toAnd()
 
           val searchItem =
@@ -1205,11 +1232,56 @@ internal class XcfaToEventGraph(
       val consts = this.expr.toEvents()
       if (varDecl.isLocal()) {
         localWrite(varDecl, this.expr.with(consts))
+        if (options.conditionalWrites && atomicBlock != null) {
+          val read = (this.expr as? RefExpr<*>)?.decl?.let { consts[it] }
+          last
+            .firstOrNull()
+            ?.takeIf { it.const == read }
+            ?.let { blockReads[localValues.getValue(varDecl.threadVar(pid))] = it }
+        }
         return
       }
+      if (options.conditionalWrites && conditionalWrite(consts)) return
       last = event(this.varDecl, WRITE)
       last.first().assignment = Eq(last.first().const.ref, this.expr.with(consts))
     }
+
+    /**
+     * `x := c ? v : old`, `old` a read of `x` in the same atomic block, is a lowered
+     * compare-exchange; a failed one only reads, so the write is guarded by `c`.
+     */
+    private fun AssignStmt<*>.conditionalWrite(consts: Map<Any, IndexedConstDecl<*>>): Boolean {
+      val block = atomicBlock ?: return false
+      // the reads of this location in the block that the written value depends on
+      fun ownRead(e: Expr<*>?): E? =
+        ((e as? RefExpr<*>)?.decl as? VarDecl<*>)
+          ?.takeIf { it.isLocal() }
+          ?.let { localValues[it.threadVar(pid)] }
+          ?.let { blockReads[it] }
+          ?.takeIf { it.const.varDecl == varDecl && it.clkId == block }
+      val ite = expr as? IteExpr<*>
+      if (ite == null || ownRead(ite.`else`) == null) {
+        if (expr.anyIte() && expr.refs().any { ownRead(it) != null })
+          exit("conditional read-modify-write $this")
+        return false
+      }
+      val previous = lastWrites[varDecl].orEmpty()
+      val before = last
+      val outer = guard
+      guard = guard + ite.cond.with(consts)
+      last = event(varDecl, WRITE)
+      guard = outer
+      last.first().assignment = Eq(last.first().const.ref, ite.then.with(consts))
+      lastWrites[varDecl] = previous + last.first()
+      last.first().conditional = true
+      beforeConditional = before
+      return true
+    }
+
+    private fun Expr<*>.refs(): List<Expr<*>> =
+      if (this is RefExpr<*>) listOf(this) else ops.flatMap { it.refs() }
+
+    private fun Expr<*>.anyIte(): Boolean = this is IteExpr<*> || ops.any { it.anyIte() }
 
     private fun AssumeStmt.process(
       assumeConsts: MutableMap<Any, MutableList<ConstDecl<*>>>,
@@ -1357,9 +1429,9 @@ internal class XcfaToEventGraph(
         // a locked read-modify-write is a full fence in hardware, even when its accesses are unused
         val fence =
           when {
-            !fences -> null
-            metadata is C11Fence -> metadata as C11Fence
-            (metadata as? C11AccessMode)?.rmw == true -> C11Fence(true, true, true)
+            metadata is C11Fence -> (metadata as C11Fence).takeIf { options.c11Fences }
+            options.rmwFences && (metadata as? C11AccessMode)?.rmw == true ->
+              C11Fence(true, true, true)
             else -> null
           }
         if (fence != null) {
@@ -1368,7 +1440,10 @@ internal class XcfaToEventGraph(
           last.first().c11Fence = fence
         }
       }
-      if (this is AtomicEndLabel) atomicBlock = null
+      if (this is AtomicEndLabel) {
+        atomicBlock = null
+        blockReads.clear()
+      }
     }
 
     /** The pthread functions' `int` result: 0, as they do not fail. */
