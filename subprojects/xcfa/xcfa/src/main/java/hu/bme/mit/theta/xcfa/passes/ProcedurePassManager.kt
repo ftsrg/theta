@@ -37,6 +37,7 @@ import hu.bme.mit.theta.xcfa.passes.library.PrintfReturnBoundPass
 import hu.bme.mit.theta.xcfa.passes.library.StringLiteralInitPass
 import hu.bme.mit.theta.xcfa.passes.library.SvCompIntrinsicsPass
 import hu.bme.mit.theta.xcfa.passes.library.ThreadSpecificDataPass
+import hu.bme.mit.theta.xcfa.passes.library.VerifierAssumePass
 import hu.bme.mit.theta.xcfa.passes.loops.UnrollPass
 import hu.bme.mit.theta.xcfa.passes.memory.AllocaFunctionPass
 import hu.bme.mit.theta.xcfa.passes.memory.ByteMemoryPass
@@ -97,6 +98,7 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
     listOf(
       SvCompIntrinsicsPass(),
       FpFunctionsToExprsPass(parseContext),
+      VerifierAssumePass(parseContext),
       // must run before CLibraryFunctionsPass reads the handle, and before ReferenceElimination
       // rewrites `&t[i]`; in a phase of its own, so that CLibraryFunctionsPass sees every
       // procedure's handles unrolled when it decides whether handles need to hold thread ids
@@ -246,6 +248,7 @@ class NontermValidationPasses(
       FinalLocationPass(property),
       SvCompIntrinsicsPass(),
       FpFunctionsToExprsPass(parseContext),
+      VerifierAssumePass(parseContext),
       // must run before CLibraryFunctionsPass reads the handle, and before ReferenceElimination
       // rewrites `&t[i]`
       PthreadArrayHandleUnrollPass(parseContext),

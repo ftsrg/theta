@@ -18,6 +18,7 @@ packed_bitfield_init_bv.c	bitvector	LP64	PARSE-OK	packed bitfield initializer, b
 layout_attributes.c	efficient	LP64	PARSE-OK	packed/aligned attributes + unnamed bitfields
 char_bitfield_bitvector.c	bitvector	LP64	PARSE-OK	unsigned char values under bitvector (Bv 8)
 union_slice_punning.c	efficient	LP64	PARSE-OK	union members of differing widths share the word
+verifier_assume.c	efficient	LP64	SAFE	__VERIFIER_assume restricts the executions
 union_slice_punning.c	bitvector	LP64	PARSE-OK	union slice punning, bitvector Extract/Concat
 byte_addressed_union.c	efficient	LP64	PARSE-OK	byte-addressed union (AD7, array members, no shared word)
 byte_addressed_union.c	bitvector	LP64	PARSE-OK	byte-addressed union, bitvector Concat/Extract
