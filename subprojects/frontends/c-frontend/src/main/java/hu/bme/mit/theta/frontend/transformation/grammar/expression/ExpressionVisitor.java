@@ -4423,8 +4423,17 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
     @Override
     public Expr<?> visitPrimaryExpressionTypeInitializer(
             PrimaryExpressionTypeInitializerContext ctx) {
-        uniqueWarningLogger.info("Primary expression type initializer");
-        return null;
+        if (functionVisitor == null) {
+            throw new UnsupportedFrontendElementException(
+                    "Compound literals outside functions are not supported.");
+        }
+        final CSimpleType type = ctx.castDeclarationSpecifierList().accept(typeVisitor).copyOf();
+        if (type.getActualType() instanceof CArray) {
+            throw new UnsupportedFrontendElementException(
+                    "Array compound literals are not supported.");
+        }
+        return functionVisitor.declareCompoundLiteral(
+                type, ctx.bracedPrimaryExpression(), ctx, preStatements);
     }
 
     private Expr<?> getConstExpr(PrimaryExpressionBraceExpressionContext ctx) {

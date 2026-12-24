@@ -2001,6 +2001,30 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         return compound;
     }
 
+    /**
+     * A compound literal in a function is an unnamed object with automatic storage, initialized
+     * each time it is evaluated (C17 6.5.2.5p5): declared like a local, its statements go to
+     * [into].
+     */
+    public Expr<?> declareCompoundLiteral(
+            CSimpleType type,
+            CParser.BracedPrimaryExpressionContext braced,
+            ParserRuleContext ctx,
+            List<CStatement> into) {
+        final CDeclaration declaration =
+                declarationVisitor.compoundLiteralDeclaration(
+                        type, braced, "__theta_compound_literal" + anonCnt++);
+        final CCompound compound = new CCompound(parseContext);
+        final var preCompound = new CCompound(parseContext);
+        final var postCompound = new CCompound(parseContext);
+        compound.setPreStatements(preCompound);
+        compound.setPostStatements(postCompound);
+        visitDeclaration(declaration, compound, preCompound, postCompound, ctx);
+        recordMetadata(ctx, compound);
+        into.add(compound);
+        return declaration.getVarDecls().get(0).getRef();
+    }
+
     public CDeclaration declareStringLiteral(CParser.PrimaryExpressionStringsContext ctx) {
         final String name = "__theta_str" + anonCnt++;
         final CDeclaration declaration = declarationVisitor.stringLiteralDeclaration(ctx, name);

@@ -140,6 +140,7 @@ flat_partial_element_malloc.c	efficient	LP64	UNSAFE:valid-memsafety	malloc(10) a
 flat_mixed_width_struct_malloc.c	efficient	LP64	SAFE:valid-memsafety	a mixed-width struct's recorded size is its cell count	flat
 malloc_nested_aggregate_pointer.c	efficient	ILP32	SAFE	malloc'd nested structs retain distinct subobject addresses	flat
 nested_aggregate_init.c	efficient	LP64	SAFE	nested-struct initializer follows the subobject, and untouched members are zero	flat
+compound_literal_local.c	efficient	LP64	SAFE	compound literals inside a function
 memcpy_struct_cells.c	efficient	ILP32	SAFE	memcpy/memset on a struct pointee copy every cell, not n/4 of them	flat
 flat_inline_bitfield_init.c	efficient	LP64	SAFE	packed bitfields of a nested struct laid out inline keep their static initializer	flat
 flat_inline_bitfield_init_unsafe.c	efficient	LP64	UNSAFE	initialized bitfields of an inline nested struct are read back, not zero	flat

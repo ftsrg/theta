@@ -435,6 +435,20 @@ public class DeclarationVisitor extends IncludeHandlingCBaseVisitor<CDeclaration
     }
 
     /**
+     * The declaration of a compound literal `(T){ ... }`: an unnamed object of [type] named [name],
+     * initialized by the braced list exactly like a declaration `T name = { ... };`.
+     */
+    public CDeclaration compoundLiteralDeclaration(
+            CSimpleType type, CParser.BracedPrimaryExpressionContext braced, String name) {
+        final CDeclaration declaration = new CDeclaration(name);
+        declaration.setType(type);
+        declaration.setInitExpr(
+                buildInitializerList(braced.initializerList(), declaration.getActualType())
+                        .braced());
+        return declaration;
+    }
+
+    /**
      * The array declaration a string literal used as a *value* stands for: {@code char <name>[n] =
      * "...";} for the decoded bytes of [ctx] (with the terminating NUL) -- built through exactly
      * the array-with-initializer machinery {@code char a[] = "..."} already goes through. Callers
