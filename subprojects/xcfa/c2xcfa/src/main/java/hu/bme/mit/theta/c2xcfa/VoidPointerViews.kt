@@ -220,6 +220,18 @@ internal class VoidPointerViews(
         }
       }
       name in STORED -> params.forEach { flowInto(stored, it) }
+      // The result and the value arguments are values of the object at the address (`params[1]`).
+      // A compare-exchange's expected value and the generic forms' values are passed by pointer.
+      name in GENERIC_ATOMICS -> {}
+      ATOMIC_PREFIXES.any { name.startsWith(it) } -> {
+        val voidCell = atomicCellIsVoid(params.getOrNull(1))
+        val byPointer = if ("compare_exchange" in name) 2 else -1
+        params
+          .filterIndexed { i, p ->
+            i != 1 && i != byPointer && (voidCell || target(p) == Target.Void)
+          }
+          .forEach { flowInto(memory, it) }
+      }
       // These read or write the bytes of all their pointer arguments and return the first one.
       name in BYTEWISE -> fresh().let { group -> params.forEach { flowInto(group, it) } }
       // Any other `void *` result may point into an argument.
@@ -424,6 +436,11 @@ internal class VoidPointerViews(
         " cell memory models cannot relate: ${value.toString().take(200)}"
     )
 
+  private fun atomicCellIsVoid(address: Expr<*>?): Boolean {
+    val cell = (address?.let(::target) as? Target.Typed)?.type as? CPointer ?: return false
+    return !cell.isFunctionPointer && (cell.embeddedType == null || cell.embeddedType is CVoid)
+  }
+
   private fun varGroup(variable: VarDecl<*>): Int = varGroups.getOrPut(variable) { fresh() }
 
   private fun fresh(): Int {
@@ -494,6 +511,11 @@ internal class VoidPointerViews(
         "__builtin_memcmp",
         "__builtin_memset",
       )
+
+    val ATOMIC_PREFIXES = listOf("__atomic_", "__sync_", "atomic_")
+
+    val GENERIC_ATOMICS =
+      setOf("__atomic_load", "__atomic_store", "__atomic_exchange", "__atomic_compare_exchange")
 
     /** Functions that keep a pointer and hand it back later. */
     val STORED = setOf("pthread_setspecific", "pthread_getspecific")

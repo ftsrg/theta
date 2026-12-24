@@ -445,6 +445,7 @@ pointer_return_mid_object.c	efficient	ILP32	SAFE	a returned mid-object pointer k
 pointer_return_mid_object_unsafe.c	efficient	ILP32	UNSAFE	a returned mid-object pointer still reads the right cell
 pointer_return_plain.c	efficient	ILP32	SAFE	a returned plain pointer stays one value
 pointer_sum_global_initializer.c	efficient	ILP32	SAFE	a pointer sum initializing a global keeps its offset
+atomic_void_pointer_cell.c	efficient	LP64	SAFE	a pointer stored into a void * cell by an atomic builtin and read as char * (falls back to bytes)
 pointer_sum_stored_in_member.c	efficient	ILP32	SAFE	a pointer sum stored into a member keeps its offset
 thread_result_mid_object.c	efficient	ILP32	SAFE:valid-memsafety	a joined mid-object thread result is a valid pointer
 thread_result_mid_object_value.c	efficient	ILP32	UNSAFE:valid-memsafety	a joined mid-object thread result reads the right cell
