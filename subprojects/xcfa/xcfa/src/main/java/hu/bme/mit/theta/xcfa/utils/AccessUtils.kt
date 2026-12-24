@@ -142,15 +142,11 @@ fun XcfaLabel.collectVarsWithAccessType(): VarAccessMap =
     is NondetLabel -> labels.map { it.collectVarsWithAccessType() }.mergeVarAccesses()
     is SequenceLabel -> labels.map { it.collectVarsWithAccessType() }.mergeVarAccesses()
     is InvokeLabel -> {
-      val allVars = params.flatMap { ExprUtils.getVars(it) }.toSet()
-      val writtenVars =
-        paramDirs
-          .filter { (_, dir) -> dir != ParamDirection.IN }
-          .flatMap { (arg, _) -> ExprUtils.getVars(arg) }
-          .toSet()
-      val readVars = allVars - writtenVars
-
-      readVars.associateWith { READ } + writtenVars.associateWith { WRITE }
+      fun varsWhere(keep: (ParamDirection) -> Boolean) =
+        paramDirs.filter { (_, dir) -> keep(dir) }.flatMap { (arg, _) -> ExprUtils.getVars(arg) }
+      // a variable passed both as an in and as an out argument is read as well as written
+      varsWhere { it != ParamDirection.OUT }.associateWith { READ } merge
+        varsWhere { it != ParamDirection.IN }.associateWith { WRITE }
     }
     is StartLabel ->
       params.flatMap { ExprUtils.getVars(it) }.associateWith { READ } merge mapOf(pidVar to WRITE)

@@ -384,6 +384,7 @@ oc_null_member_ends_path_safe.c	bitvector	ILP32	SAFE	reading a member through NU
 oc_null_member_ends_path_safe.c	bitvector	ILP32	SAFE	reading a member through NULL ends the path	bytes
 oc_null_member_other_path_unsafe.c	bitvector	ILP32	UNSAFE	the path through a real object survives the NULL guard	flat
 oc_null_member_other_path_unsafe.c	bitvector	ILP32	UNSAFE	the path through a real object survives the NULL guard	multi
+thread_local_recursive.c	efficient	LP64	SAFE	a thread-local variable in a recursive, non-inlined procedure
 oc_null_member_other_path_unsafe.c	bitvector	ILP32	UNSAFE	the path through a real object survives the NULL guard	bytes
 oc_pointer_sentinel_distinct_safe.c	bitvector	ILP32	SAFE	an integer sentinel is no object's address	flat
 oc_pointer_sentinel_distinct_safe.c	bitvector	ILP32	SAFE	an integer sentinel is no object's address	bytes
