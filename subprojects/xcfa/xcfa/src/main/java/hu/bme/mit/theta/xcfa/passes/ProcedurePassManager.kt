@@ -26,6 +26,7 @@ import hu.bme.mit.theta.xcfa.passes.concurrency.PthreadArrayHandleUnrollPass
 import hu.bme.mit.theta.xcfa.passes.concurrency.PthreadBarrierPass
 import hu.bme.mit.theta.xcfa.passes.concurrency.ThreadLocalVarPass
 import hu.bme.mit.theta.xcfa.passes.concurrency.ThreadResultPass
+import hu.bme.mit.theta.xcfa.passes.library.BitScanBuiltinsPass
 import hu.bme.mit.theta.xcfa.passes.library.CLibraryFunctionsPass
 import hu.bme.mit.theta.xcfa.passes.library.EntryArgumentsPass
 import hu.bme.mit.theta.xcfa.passes.library.FormatAccessPass
@@ -98,6 +99,7 @@ class CPasses(property: XcfaProperty, parseContext: ParseContext, uniqueWarningL
     listOf(
       SvCompIntrinsicsPass(),
       FpFunctionsToExprsPass(parseContext),
+      BitScanBuiltinsPass(parseContext),
       VerifierAssumePass(parseContext),
       // must run before CLibraryFunctionsPass reads the handle, and before ReferenceElimination
       // rewrites `&t[i]`; in a phase of its own, so that CLibraryFunctionsPass sees every
@@ -248,6 +250,7 @@ class NontermValidationPasses(
       FinalLocationPass(property),
       SvCompIntrinsicsPass(),
       FpFunctionsToExprsPass(parseContext),
+      BitScanBuiltinsPass(parseContext),
       VerifierAssumePass(parseContext),
       // must run before CLibraryFunctionsPass reads the handle, and before ReferenceElimination
       // rewrites `&t[i]`

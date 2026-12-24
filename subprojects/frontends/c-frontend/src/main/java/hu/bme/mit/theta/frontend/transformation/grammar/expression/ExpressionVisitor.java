@@ -2390,6 +2390,16 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
                 // to it into an edge to the final location).
                 return callModeledLibraryFunction("abort", List.of(), false);
             }
+            case "__builtin_clz",
+                    "__builtin_clzl",
+                    "__builtin_clzll",
+                    "__builtin_ctz",
+                    "__builtin_ctzl",
+                    "__builtin_ctzll" -> {
+                // gcc declares these implicitly, so sources carry no prototype; the call is
+                // modelled by BitScanBuiltinsPass.
+                return callModeledLibraryFunction(name, args, false);
+            }
             case "__builtin_bswap16", "__builtin_bswap32", "__builtin_bswap64" -> {
                 return byteSwap(args, Integer.parseInt(name.substring("__builtin_bswap".length())));
             }
