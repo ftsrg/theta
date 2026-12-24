@@ -42,6 +42,14 @@ internal data class OcPpoModel(val relaxed: List<Relax>, val coherent: Boolean =
   val prunable: Boolean
     get() = coherent && relaxed.all { it.src == WRITE && it.dst == READ }
 
+  /** Graph k-induction ([OcGraphKInduction]) is sound under the same condition as pruning. */
+  val inductive: Boolean
+    get() = prunable
+
+  /** The k-induction window needs a pending phase for the store buffers ([OcWindow]). */
+  val pending: Boolean
+    get() = relaxed.isNotEmpty()
+
   val filter = MemoryConsistencyModelFilter { events, pos, wss ->
     preservedPo(events, pos) to if (coherent) wss else mapOf()
   }

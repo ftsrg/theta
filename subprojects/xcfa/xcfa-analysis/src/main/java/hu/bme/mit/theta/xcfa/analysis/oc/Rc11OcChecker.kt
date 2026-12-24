@@ -73,6 +73,8 @@ internal object Rc11MemoryModel : OcMemoryModel {
 
   override val traces = false
 
+  override val window = WindowState.OWN_STATE
+
   override fun supportsProperty(
     property: ErrorDetection,
     decisionProcedure: OcDecisionProcedureType,
@@ -82,7 +84,8 @@ internal object Rc11MemoryModel : OcMemoryModel {
     decisionProcedure: OcDecisionProcedureType,
     solverFactory: SolverFactory,
     program: XCFA,
-  ) = Rc11OcChecker(solverFactory, rc11Access(program))
+    isolated: Set<Int>,
+  ) = Rc11OcChecker(solverFactory, rc11Access(program), isolated)
 
   override fun inexact(events: Collection<E>, program: XCFA, tags: String?) =
     rc11Inexact(events, tags, rc11Access(program))
@@ -101,8 +104,8 @@ internal data class Rc11Access(
   }
 }
 
-/** Thread done flags, read by joins. */
-private val SYNC_FLAGS = listOf("__theta_oc_thread_done_")
+/** Thread done flags (read by joins) and the start and done flags of [OcWindow]. */
+private val SYNC_FLAGS = listOf("__theta_oc_thread_done_", "__theta_win_start", "__theta_win_done_")
 
 /**
  * The access modes of the events of [xcfa]'s event graph: fences and builtins have their C11
@@ -195,8 +198,12 @@ private const val MUTEX_FLAG = "__theta_mutex_flag_"
  * units' read-modify-writes, and acyclic `psc`. The SMT encoding over integer clocks, with `hb` as
  * a vector clock per event and thread, is our own.
  */
-internal class Rc11OcChecker(solverFactory: SolverFactory, private val access: (E) -> Rc11Access) :
-  OcChecker<E>() {
+internal class Rc11OcChecker(
+  solverFactory: SolverFactory,
+  private val access: (E) -> Rc11Access,
+  /** Threads of unordered relaxed writes: nothing happens before or after them. */
+  private val isolated: Set<Int> = setOf(),
+) : OcChecker<E>() {
 
   override val solver: Solver = solverFactory.createSolver()
 
@@ -254,7 +261,7 @@ internal class Rc11OcChecker(solverFactory: SolverFactory, private val access: (
     rfs: Map<VarDecl<*>, Set<Relation<E>>>,
   ) {
     val all = events.values.flatMap { it.values.flatten() }
-    val pids = all.map { it.pid }.toSortedSet()
+    val pids = all.map { it.pid }.filter { it !in isolated }.toSortedSet()
 
     // the index of each event in a topological order of its thread's program order (from 1)
     val idx = HashMap<E, Int>()
@@ -275,7 +282,8 @@ internal class Rc11OcChecker(solverFactory: SolverFactory, private val access: (
     }
     fun idx(e: E) = idx.getValue(e)
     // the events of each thread in index order; two active events are ordered by po as by index
-    val threads = all.groupBy { it.pid }.mapValues { it.value.sortedBy(::idx) }
+    val threads =
+      all.filter { it.pid !in isolated }.groupBy { it.pid }.mapValues { it.value.sortedBy(::idx) }
     val units = all.groupBy { it.clkId }
     val rfsTo = rfs.values.flatten().groupBy { it.to }
 
@@ -330,9 +338,10 @@ internal class Rc11OcChecker(solverFactory: SolverFactory, private val access: (
         }
       }
     for (w in all) {
-      if (w.type != WRITE) continue
+      if (w.type != WRITE || w.pid in isolated) continue
       val r = rmwRead(w) ?: continue
       for (rf in rfsTo[r].orEmpty()) {
+        if (rf.from.pid in isolated) continue
         for ((premises, clock) in sources(rf.from)) {
           val all = premises + listOf(rf.declRef, w.guardOrNull(), sameCell(r, w))
           pids.forEach { t -> add(all, Geq(rcv(w, t), clock(t))) }
@@ -341,6 +350,7 @@ internal class Rc11OcChecker(solverFactory: SolverFactory, private val access: (
     }
     for (rf in rfs.values.flatten()) {
       val (w, r) = rf.from to rf.to
+      if (w.pid in isolated || r.pid in isolated) continue
       val targets =
         listOfNotNull(r.takeIf { access(r).acquire }) +
           threads.getValue(r.pid).filter {
@@ -354,7 +364,8 @@ internal class Rc11OcChecker(solverFactory: SolverFactory, private val access: (
     // the premises of hb(a, b) for active a and b (null: never): within a thread, the active
     // events form one program-order chain
     fun hb(a: E, b: E): List<Expr<BoolType>>? =
-      if (a.pid == b.pid) {
+      if (a.pid in isolated || b.pid in isolated) null
+      else if (a.pid == b.pid) {
         if (idx(a) < idx(b)) listOf() else null
       } else listOf(Leq(Int(idx(a)), vc(b, a.pid)))
 

@@ -95,6 +95,11 @@ internal class XcfaToEventGraph(
   private val pruneCandidates: Boolean = false,
   private val dischargeDeadTargets: Boolean = false,
   private val options: EventGraphOptions = EventGraphOptions(),
+  /**
+   * Locations whose local values to record ([EventGraph.watchedLocals]): for thread `pid` at a
+   * location, null if not watched, otherwise the procedure locals to leave out.
+   */
+  private val watch: ((pid: Int, loc: XcfaLocation) -> Set<VarDecl<*>>?)? = null,
 ) {
 
   init {
@@ -115,6 +120,8 @@ internal class XcfaToEventGraph(
     val memoryDecls: Set<VarDecl<*>>,
     val memoryGarbages: Set<IndexedConstDecl<*>>,
     val unrollExits: List<UnrollExit>,
+    /** The SSA value of each thread-local variable at the watched locations, by thread. */
+    val watchedLocals: Map<Pair<Int, XcfaLocation>, Map<VarDecl<*>, IndexedConstDecl<*>>> = mapOf(),
   ) {
 
     override fun toString(): String =
@@ -155,6 +162,8 @@ internal class XcfaToEventGraph(
   private val localDefinitions = mutableMapOf<ConstDecl<*>, MutableList<LocalDefinition>>()
   private val edgeGuards = mutableMapOf<Pair<Int, XcfaEdge>, Expr<BoolType>>()
   private val unrollExits: MutableList<UnrollExit> = mutableListOf()
+  private val watchedLocals =
+    mutableMapOf<Pair<Int, XcfaLocation>, Map<VarDecl<*>, IndexedConstDecl<*>>>()
 
   /**
    * Per started thread, a global flag its final location sets. A join reads it, so the join is
@@ -393,6 +402,7 @@ internal class XcfaToEventGraph(
       memoryDeclSet,
       memoryGarbages.values.toSet(),
       unrollExits,
+      watchedLocals,
     )
   }
 
@@ -1025,6 +1035,10 @@ internal class XcfaToEventGraph(
 
         val mergedGuard = mergeGuards(current.guards)
         val mergedLocalValues = mergeLocalValues(current)
+        watch?.invoke(pid, current.loc)?.let { left ->
+          val leftOut = left.map { it.threadVar(pid) }.toSet()
+          watchedLocals[pid to current.loc] = mergedLocalValues.filterKeys { it !in leftOut }
+        }
         val assumeConsts = mutableMapOf<Any, MutableList<ConstDecl<*>>>()
         // the branch conditions are folded on the state before any branch, so that the branches
         // read the same values of the same terms

@@ -663,6 +663,14 @@ data class OcConfig(
   var autoConflictBound: Int = -1,
   @Parameter(names = ["--oc-memory-model"], description = "Memory consistency model for OC checker")
   var memoryConsistencyModel: XcfaOcMemoryConsistencyModel = XcfaOcMemoryConsistencyModel.SC,
+  @Parameter(
+    names = ["--oc-k-induction"],
+    arity = 1,
+    description =
+      "k-induction on execution graphs next to the unroll rounds of the OC checker (reachability" +
+        " under SC, TSO and RC11; needs unroll exit queries)",
+  )
+  var kInduction: Boolean = false,
   @Parameter(names = ["--oc-solver"], description = "SMT solver for OC solving")
   var smtSolver: String = "Z3:new",
   @Parameter(

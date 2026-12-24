@@ -64,6 +64,7 @@ fun getOcChecker(
       forceUnrollBoundEnd = forceUnrollBoundEnd,
       forceUnrollBoundStep = ocConfig.forceUnrollBoundStep,
       maxExitQueries = ocConfig.maxExitQueries,
+      induction = ocConfig.kInduction,
     )
   return SafetyChecker { ocChecker.check() }
 }

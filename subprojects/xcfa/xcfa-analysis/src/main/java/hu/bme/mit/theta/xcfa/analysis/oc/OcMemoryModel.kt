@@ -43,16 +43,23 @@ internal interface OcMemoryModel {
   /** Whether a consistent execution is sequentially consistent, so it gives a trace. */
   val traces: Boolean
 
+  /** The state of the window of graph k-induction ([OcWindow]), or null if it is unsound. */
+  val window: WindowState?
+
   fun supportsProperty(
     property: ErrorDetection,
     decisionProcedure: OcDecisionProcedureType,
   ): Boolean
 
-  /** The consistency checker of a query on the event graph of [program]. */
+  /**
+   * The consistency checker of a query on the event graph of [program]; the events of the threads
+   * [isolated] are the unordered foreign writes of [WindowState.OWN_STATE].
+   */
   fun checker(
     decisionProcedure: OcDecisionProcedureType,
     solverFactory: SolverFactory,
     program: XCFA,
+    isolated: Set<Int> = setOf(),
   ): OcChecker<E>
 
   /**
@@ -77,6 +84,13 @@ internal class OcPpoMemoryModel(override val ppoModel: OcPpoModel) : OcMemoryMod
 
   override val traces = ppoModel.isSc
 
+  override val window =
+    when {
+      !ppoModel.inductive -> null
+      ppoModel.pending -> WindowState.PENDING
+      else -> WindowState.LAST_WRITES
+    }
+
   override fun supportsProperty(
     property: ErrorDetection,
     decisionProcedure: OcDecisionProcedureType,
@@ -86,7 +100,11 @@ internal class OcPpoMemoryModel(override val ppoModel: OcPpoModel) : OcMemoryMod
     decisionProcedure: OcDecisionProcedureType,
     solverFactory: SolverFactory,
     program: XCFA,
-  ) = decisionProcedure.checker(solverFactory, ppoModel)
+    isolated: Set<Int>,
+  ): OcChecker<E> {
+    check(isolated.isEmpty()) { "Isolated threads under $ppoModel." }
+    return decisionProcedure.checker(solverFactory, ppoModel)
+  }
 
   override fun inexact(events: Collection<E>, program: XCFA, tags: String?): String? = null
 }

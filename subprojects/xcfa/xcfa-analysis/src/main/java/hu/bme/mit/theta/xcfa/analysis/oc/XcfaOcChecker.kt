@@ -45,6 +45,7 @@ import hu.bme.mit.theta.solver.Solver
 import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverStatus
 import hu.bme.mit.theta.xcfa.ErrorDetection.DATA_RACE
+import hu.bme.mit.theta.xcfa.ErrorDetection.ERROR_LOCATION
 import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.analysis.XcfaPrec
 import hu.bme.mit.theta.xcfa.analysis.oc.XcfaOcMemoryConsistencyModel.SC
@@ -64,6 +65,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlin.time.measureTime
 
 private const val MAX_AUTO_CONFLICT_RFS = 5000
@@ -77,7 +79,7 @@ private const val ASSERTION_CHUNK_SIZE = 4096
  */
 private val MIN_EXIT_QUERY_BUDGET = 30.seconds
 
-private val budgetTimer: ScheduledExecutorService by lazy {
+internal val budgetTimer: ScheduledExecutorService by lazy {
   Executors.newSingleThreadScheduledExecutor {
     Thread(it, "oc-exit-query-budget").apply { isDaemon = true }
   }
@@ -86,6 +88,10 @@ private val budgetTimer: ScheduledExecutorService by lazy {
 /**
  * Bounded OC checking; IDL under SC checks data races natively. With [maxExitQueries] != 0 (< 0: no
  * limit), only the cut points whose [unroll exits][UnrollCut] are reachable are unrolled deeper.
+ *
+ * With [induction], a round that proves the property with only loop cuts reached is also the base
+ * case of k-induction for `k = B - 1`, `B` being the smallest reached bound; see
+ * [OcGraphKInduction] for the step case.
  */
 class XcfaOcChecker(
   private val xcfa: XCFA,
@@ -103,6 +109,7 @@ class XcfaOcChecker(
   private val forceUnrollBoundEnd: Int = 2,
   private val forceUnrollBoundStep: Int = 1,
   private val maxExitQueries: Int = -1,
+  private val induction: Boolean = false,
 ) : SafetyChecker<EmptyProof, Cex, XcfaPrec<UnitPrec>> {
 
   init {
@@ -128,6 +135,50 @@ class XcfaOcChecker(
    * query then also asks for a violation, so a round without reached exits still decides it.
    */
   private val deferProofs = decisionProcedure == OcDecisionProcedureType.IDL && maxExitQueries != 0
+
+  private fun newChecker(program: XCFA, isolated: Set<Int> = setOf()): OcChecker<E> =
+    model.checker(decisionProcedure, solverFactory, program, isolated)
+
+  private val kInduction =
+    if (
+      induction &&
+        property.verifiedProperty == ERROR_LOCATION &&
+        model.window != null &&
+        !cutWithoutExits &&
+        maxExitQueries != 0
+    )
+      OcGraphKInduction(xcfa, property, parseContext, memoryModel, logger, ::newChecker)
+    else null
+
+  private var roundTime = Duration.ZERO
+  private var stepTime = Duration.ZERO
+  private var lastStep = 0
+
+  /** The least `k` for which the step case holds; a base case of at least `k` makes it safe. */
+  private var stepK: Int? = null
+
+  /**
+   * Runs the step case for [base] if it may hold where an earlier one did not, and the step queries
+   * have taken no more time than the rounds. A query may take as long as the rounds so far, but at
+   * least [MIN_EXIT_QUERY_BUDGET].
+   */
+  private fun tryStep(base: Int) {
+    val kInduction = kInduction ?: return
+    if (stepK != null || base < 1 || base <= lastStep || stepTime >= roundTime) return
+    val holds: Boolean?
+    val budget = maxOf(roundTime, MIN_EXIT_QUERY_BUDGET)
+    val time = measureTime { holds = kInduction.stepHolds(base, budget) }
+    stepTime += time
+    lastStep = base
+    val verdict =
+      when (holds) {
+        true -> "holds"
+        false -> "fails"
+        null -> "undecided"
+      }
+    logger.mainStep("k-induction: step case for k = $base $verdict ($time)")
+    if (holds == true) stepK = base
+  }
 
   /**
    * The property is still checked on its own in exponentially spaced rounds, to find violations.
@@ -158,10 +209,14 @@ class XcfaOcChecker(
           if (bounds.isEmpty()) "" else " (deepened: $bounds)"
       )
       rounds++
+      val roundStart = TimeSource.Monotonic.markNow()
+      // a base case needs a round that proves the property, and all the exits it reaches
+      var baseCase = false
       val (result, reached) =
         Round(unroll(bound, bounds)).use { round ->
           val deferred =
             deferProofs &&
+              stepK == null &&
               !isProofRound(rounds) &&
               round.xcfa.unsafeUnrollUsed &&
               !acceptUnreliableSafe
@@ -172,6 +227,7 @@ class XcfaOcChecker(
           }
           // without a deeper round to follow, this round has to decide the property itself
           if (early != null && (round.propertyProved || deepened(early).isNotEmpty())) {
+            baseCase = round.propertyProved && round.exitsComplete
             return@use SafetyResult.safe<EmptyProof, Cex>(EmptyProof.getInstance()) to early
           }
           val result = round.checkProperty()
@@ -183,8 +239,11 @@ class XcfaOcChecker(
           logger.mainStep("No violation within the unroll bounds.")
           if (maxExitQueries == 0) return@use result to null
           logger.mainStep("Incomplete loop unroll used: checking whether the bounds are reached...")
-          result to (early ?: round.reachedExits(::deepenable))
+          val reached = early ?: round.reachedExits(::deepenable)
+          baseCase = round.exitsComplete
+          result to reached
         }
+      roundTime += roundStart.elapsedNow()
       if (reached == null) {
         logger.mainStep("Incomplete loop unroll bound ($bound) used: safe result is unreliable.")
         bound += forceUnrollBoundStep
@@ -195,6 +254,18 @@ class XcfaOcChecker(
         return result
       }
       logger.mainStep("Unroll bounds reached at: $reached")
+      if (kInduction != null && reached.all { UnrollCut.of(it) == UnrollCut.LOOP }) {
+        val base = reached.minOf { bounds[it] ?: bound } - 1
+        tryStep(base)
+        val k = stepK
+        if (baseCase && k != null && base >= k) {
+          logger.mainStep(
+            "k-induction: base case for k = $base and step case for k = $k hold: safe"
+          )
+          logger.mainStep("OC checker result: $result")
+          return result
+        }
+      }
       val deepened = deepened(reached)
       if (deepened.isEmpty()) break
       bounds.putAll(deepened)
@@ -244,7 +315,7 @@ class XcfaOcChecker(
     /** Ordering conflicts of this event graph, valid for every query of the round. */
     private val lemmas = linkedSetOf<Expr<BoolType>>()
 
-    private val checker = model.checker(decisionProcedure, solverFactory, xcfa)
+    private val checker = newChecker(xcfa)
 
     init {
       logger.mainStep("Creating event graph...")
@@ -303,7 +374,7 @@ class XcfaOcChecker(
     private val encoded by lazy {
       races
       checker.prepare(eg.events, eg.pos, ppos, eg.rfs, wss).also {
-        if (it) addToSolver(eg, checker.solver)
+        if (it) addEventGraph(eg, checker.solver, parseContext)
       }
     }
 
@@ -343,6 +414,10 @@ class XcfaOcChecker(
     /** Set by [reachedExits] when its first query was also for a violation, and found one. */
     var violation: SafetyResult<EmptyProof, Cex>? = null
       private set
+
+    /** Whether no exit query of [reachedExits] was stopped, which leaves its exits unreached. */
+    val exitsComplete: Boolean
+      get() = !interrupted
 
     /** Whether [reachedExits] refuted a violation together with the exits. */
     var propertyProved = false
@@ -525,7 +600,7 @@ class XcfaOcChecker(
 
     private fun solve(checker: OcChecker<E>, target: Expr<BoolType>): SolverStatus? {
       logger.info("Adding constraints...")
-      if (!encoded) addToSolver(eg, checker.solver)
+      if (!encoded) addEventGraph(eg, checker.solver, parseContext)
       lemmas.forEach { checker.solver.add(it) }
       if (encoded && checker.solver is AssumingSolver) {
         lemmas.clear()
@@ -570,71 +645,74 @@ class XcfaOcChecker(
           else -> (expr.eval(model) as BoolLitExpr).value
         }.also { values[expr] = it }
   }
+}
 
-  /**
-   * Asserts constraints in chunks: a solver call per constraint dominates on large event graphs.
-   */
-  private class Assertions(private val solver: Solver) {
-    private val pending = mutableListOf<Expr<BoolType>>()
-
-    fun add(expr: Expr<BoolType>) {
-      pending.add(expr)
-      if (pending.size >= ASSERTION_CHUNK_SIZE) flush()
+/** The constraints of [eg] apart from the ordering ones, which the [OcChecker] adds. */
+internal fun addEventGraph(
+  eg: XcfaToEventGraph.EventGraph,
+  target: Solver,
+  parseContext: ParseContext,
+) {
+  val solver = Assertions(target)
+  // Value assignment
+  eg.events.values
+    .flatMap { it.values.flatten() }
+    .filter { it.assignment != null }
+    .forEach { event ->
+      if (event.guard.isEmpty()) solver.add(event.assignment!!)
+      else solver.add(Imply(event.guardExpr, event.assignment))
     }
 
-    fun flush() {
-      if (pending.isEmpty()) return
-      solver.add(if (pending.size == 1) pending.first() else And(pending.toList()))
-      pending.clear()
-    }
+  // Branching conditions
+  eg.branchingConditions.forEach { solver.add(it) }
+
+  // Local data flow
+  eg.localFlows.forEach { solver.add(it) }
+
+  // RF
+  eg.rfs.forEach { (v, list) ->
+    list
+      .groupBy { it.to }
+      .forEach { (event, rels) ->
+        rels.forEach { rel ->
+          var conseq = And(rel.from.guardExpr, rel.to.guardExpr)
+          if (rel.from.const !in eg.memoryGarbages) {
+            conseq = And(conseq, Eq(rel.from.const.ref, rel.to.const.ref))
+            if (v in eg.memoryDecls) {
+              conseq =
+                And(conseq, Eq(rel.from.array, rel.to.array), Eq(rel.from.offset, rel.to.offset))
+            }
+          } else {
+            parseContext.getGhostMemoryInitialValue(rel.to.array)?.let {
+              conseq = And(conseq, Eq(rel.to.const.ref, it))
+            }
+          }
+          solver.add(Imply(rel.declRef, conseq)) // RF-Val
+        }
+        // A local may be unassigned on the path taken (e.g. the skipped call of `f() || g()`), so
+        // a read must take its value from a write only if one of its candidates executed.
+        // A candidate whose guard is a subset of the read's always executes with it.
+        val mustRead =
+          if (rels.any { event.guard.containsAll(it.from.guard) }) event.guardExpr
+          else And(event.guardExpr, Or(rels.map { it.from.guardExpr }))
+        solver.add(Imply(mustRead, Or(rels.map { it.declRef }))) // RF-Some
+      }
+  }
+  solver.flush()
+}
+
+/** Asserts constraints in chunks: a solver call per constraint dominates on large event graphs. */
+private class Assertions(private val solver: Solver) {
+  private val pending = mutableListOf<Expr<BoolType>>()
+
+  fun add(expr: Expr<BoolType>) {
+    pending.add(expr)
+    if (pending.size >= ASSERTION_CHUNK_SIZE) flush()
   }
 
-  private fun addToSolver(eg: XcfaToEventGraph.EventGraph, target: Solver) {
-    val solver = Assertions(target)
-    // Value assignment
-    eg.events.values
-      .flatMap { it.values.flatten() }
-      .filter { it.assignment != null }
-      .forEach { event ->
-        if (event.guard.isEmpty()) solver.add(event.assignment!!)
-        else solver.add(Imply(event.guardExpr, event.assignment))
-      }
-
-    // Branching conditions
-    eg.branchingConditions.forEach { solver.add(it) }
-
-    // Local data flow
-    eg.localFlows.forEach { solver.add(it) }
-
-    // RF
-    eg.rfs.forEach { (v, list) ->
-      list
-        .groupBy { it.to }
-        .forEach { (event, rels) ->
-          rels.forEach { rel ->
-            var conseq = And(rel.from.guardExpr, rel.to.guardExpr)
-            if (rel.from.const !in eg.memoryGarbages) {
-              conseq = And(conseq, Eq(rel.from.const.ref, rel.to.const.ref))
-              if (v in eg.memoryDecls) {
-                conseq =
-                  And(conseq, Eq(rel.from.array, rel.to.array), Eq(rel.from.offset, rel.to.offset))
-              }
-            } else {
-              parseContext.getGhostMemoryInitialValue(rel.to.array)?.let {
-                conseq = And(conseq, Eq(rel.to.const.ref, it))
-              }
-            }
-            solver.add(Imply(rel.declRef, conseq)) // RF-Val
-          }
-          // A local may be unassigned on the path taken (e.g. the skipped call of `f() || g()`), so
-          // a read must take its value from a write only if one of its candidates executed.
-          // A candidate whose guard is a subset of the read's always executes with it.
-          val mustRead =
-            if (rels.any { event.guard.containsAll(it.from.guard) }) event.guardExpr
-            else And(event.guardExpr, Or(rels.map { it.from.guardExpr }))
-          solver.add(Imply(mustRead, Or(rels.map { it.declRef }))) // RF-Some
-        }
-    }
-    solver.flush()
+  fun flush() {
+    if (pending.isEmpty()) return
+    solver.add(if (pending.size == 1) pending.first() else And(pending.toList()))
+    pending.clear()
   }
 }
