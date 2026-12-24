@@ -126,6 +126,18 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
         postfixVisitor = new PostfixVisitor();
     }
 
+    /**
+     * Whether this visitor only types its expression, for `typeof`: the expression is never
+     * emitted, so a call needs no arguments built -- only its declared return type, which C fixes
+     * whatever the arguments are.
+     */
+    private boolean typeOnly = false;
+
+    public ExpressionVisitor typeOnly() {
+        typeOnly = true;
+        return this;
+    }
+
     protected VarDecl<?> getVar(String name) {
         for (Tuple2<String, Map<String, VarDecl<?>>> variableList : variables) {
             if (variableList.get2().containsKey(name)) {
@@ -2181,7 +2193,11 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
         List<CStatement> arguments = new ArrayList<>();
         arguments.add(new CExpr(functionPointer, parseContext));
         CParser.ArgumentExpressionListContext exprList = ctx.argumentExpressionList();
-        if (exprList != null) {
+        if (typeOnly
+                && !(CComplexType.getType(functionPointer, parseContext) instanceof CPointer)) {
+            throw new RuntimeException("Return type of an indirect call is not known.");
+        }
+        if (exprList != null && !typeOnly) {
             if (functionVisitor == null) {
                 throw new RuntimeException(
                         "Cannot parse function calls without a function visitor.");
@@ -4568,8 +4584,15 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
                         functionVisitor != null && functionVisitor.isSuppressingScopedRelease();
                 if (calleeName.startsWith("pthread_") && functionVisitor != null)
                     functionVisitor.setSuppressScopedRelease(true);
+                if (typeOnly
+                        && parseContext
+                                .getMetadata()
+                                .getMetadataValue(calleeName, "cType")
+                                .isEmpty()) {
+                    throw new RuntimeException("Return type of " + calleeName + " is not known.");
+                }
                 try {
-                    if (exprList == null) arguments = List.of();
+                    if (exprList == null || typeOnly) arguments = List.of();
                     else {
                         List<CStatement> list = new ArrayList<>();
                         for (AssignmentExpressionContext assignmentExpressionContext :

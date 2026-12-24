@@ -262,6 +262,7 @@ termination_recursive.c	efficient	LP64	SAFE:termination	a recursive (non-inlinab
 memmove_overlap.c	efficient	LP64	SAFE	overlapping memmove reads all source cells before writing
 memmove_overlap_unsafe.c	efficient	LP64	UNSAFE	overlapping memmove still writes the destination
 memmove_overlap.c	efficient	LP64	SAFE	overlapping memmove reads all source cells before writing	flat
+typeof_call.c	efficient	LP64	SAFE	typeof of a call expression
 memcpy_offset_dst.c	efficient	LP64	SAFE	memcpy to a+1 keeps the offset instead of writing through an unfolded pointer sum
 memcpy_offset_dst.c	efficient	LP64	SAFE	memcpy to a+1 keeps the offset instead of writing through an unfolded pointer sum	flat
 memcpy_symbolic.c	efficient	LP64	SAFE	memcpy with a symbolic byte count is lowered to a loop

@@ -73,8 +73,8 @@ public class TypeVisitor extends IncludeHandlingCBaseVisitor<CSimpleType> {
      *
      * <p>The supplied visitor deliberately carries a *null* function visitor: asking for a type
      * must not emit anything, and a real function visitor would let a call inside the operand push
-     * pre-statements into the function currently being built. A `typeof(f())` therefore still fails
-     * and is reported as unsupported, which is the best-effort behaviour we want.
+     * pre-statements into the function currently being built. In type-only mode ({@link
+     * ExpressionVisitor#typeOnly()}), a call is typed by its declared return type alone.
      */
     private java.util.function.Supplier<ExpressionVisitor> scopedExpressionVisitor = null;
 
@@ -876,7 +876,7 @@ public class TypeVisitor extends IncludeHandlingCBaseVisitor<CSimpleType> {
         final CParser.AssignmentExpressionContext last = operands.get(operands.size() - 1);
         for (java.util.function.Supplier<ExpressionVisitor> attempt : attempts) {
             try {
-                Expr<?> expr = last.accept(attempt.get());
+                Expr<?> expr = last.accept(attempt.get().typeOnly());
                 CSimpleType type = simpleTypeOf(CComplexType.getType(expr, parseContext));
                 if (operands.size() > 1) {
                     type.clearOutermostAtomic();
