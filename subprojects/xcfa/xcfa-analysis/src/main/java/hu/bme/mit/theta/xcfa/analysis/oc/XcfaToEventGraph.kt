@@ -49,6 +49,8 @@ import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.xcfa.ErrorDetection
 import hu.bme.mit.theta.xcfa.ErrorDetection.DATA_RACE
 import hu.bme.mit.theta.xcfa.model.*
+import hu.bme.mit.theta.xcfa.passes.concurrency.C11AccessMode
+import hu.bme.mit.theta.xcfa.passes.concurrency.C11Fence
 import hu.bme.mit.theta.xcfa.passes.loops.UnrollCut
 import hu.bme.mit.theta.xcfa.utils.MemoryTypeKey
 import hu.bme.mit.theta.xcfa.utils.addressesAtomicData
@@ -80,6 +82,8 @@ internal class XcfaToEventGraph(
   private val property: ErrorDetection,
   private val pruneCandidates: Boolean = false,
   private val dischargeDeadTargets: Boolean = false,
+  /** Fence events, for the ordering a hardware model keeps at fences. */
+  private val fences: Boolean = false,
 ) {
 
   init {
@@ -1350,6 +1354,19 @@ internal class XcfaToEventGraph(
       // a block begun mid-edge continues the edge's atomic unit
       if (this is AtomicBeginLabel) {
         atomicBlock = if (inEdge) last.first().clkId else E.uniqueClkId()
+        // a locked read-modify-write is a full fence in hardware, even when its accesses are unused
+        val fence =
+          when {
+            !fences -> null
+            metadata is C11Fence -> metadata as C11Fence
+            (metadata as? C11AccessMode)?.rmw == true -> C11Fence(true, true, true)
+            else -> null
+          }
+        if (fence != null) {
+          last = event(C11_FENCE, WRITE)
+          last.first().assignment = True()
+          last.first().c11Fence = fence
+        }
       }
       if (this is AtomicEndLabel) atomicBlock = null
     }
@@ -1462,6 +1479,7 @@ internal class XcfaToEventGraph(
   private fun <T : Type> VarDecl<T>.threadVar(pid: Int): VarDecl<T> =
     if (
       this !in memoryDeclSet &&
+        this != C11_FENCE &&
         doneVars.values.none { it == this } &&
         xcfa.globalVars.none { it.wrappedVar == this && !it.threadLocal }
     ) {

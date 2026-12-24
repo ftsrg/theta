@@ -25,7 +25,7 @@ import hu.bme.mit.theta.core.decl.VarDecl
 /**
  * A memory model of the OC checkers as a CAT fragment: `ppo = po` minus the [relaxed] pairs, and
  * `acyclic ppo | rf | co | fr` (without `co | fr` unless [coherent]). A pair of blocks is relaxed
- * only if all their event pairs are.
+ * only if all their event pairs are, and no C11 order of theirs keeps it ([c11Pinned]).
  */
 internal data class OcPpoModel(val relaxed: List<Relax>, val coherent: Boolean = true) {
 
@@ -59,8 +59,11 @@ internal data class OcPpoModel(val relaxed: List<Relax>, val coherent: Boolean =
         }
       }
     }
+    val pinned =
+      c11Pinned(events, storeReorder = relaxed.any { it.src == WRITE && it.dst == WRITE })
     fun dropped(i: Int, j: Int) =
       pid[i] == pid[j] &&
+        !pinned(i, j) &&
         access[i].all { (v1, a1) ->
           access[j].all { (v2, a2) ->
             a1.all { t1 -> a2.all { t2 -> relaxed.any { it.drops(v1, t1, v2, t2) } } }

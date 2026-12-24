@@ -36,6 +36,7 @@ import hu.bme.mit.theta.xcfa.ErrorDetection
 import hu.bme.mit.theta.xcfa.ErrorDetection.DATA_RACE
 import hu.bme.mit.theta.xcfa.ErrorDetection.ERROR_LOCATION
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
+import hu.bme.mit.theta.xcfa.passes.concurrency.C11Fence
 import java.math.BigInteger
 import org.sosy_lab.java_smt.SolverContextFactory.Solvers.Z3
 
@@ -92,6 +93,9 @@ internal class XcfaEvent(
   var inAtomicBlock: Boolean = false
 
   var raceCandidate: Boolean = false
+
+  /** The C11 fence this event stands for (a write of [C11_FENCE]). */
+  var c11Fence: C11Fence? = null
 
   init {
     check((array == null && offset == null) || (array != null && offset != null)) {

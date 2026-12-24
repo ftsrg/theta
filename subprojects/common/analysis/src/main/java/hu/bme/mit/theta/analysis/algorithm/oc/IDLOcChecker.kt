@@ -180,9 +180,12 @@ class IDLOcChecker<E : Event>(solverFactory: SolverFactory, private val isSc: Bo
     if (isSc) {
       pos.forEach { if (it.from.clkId != it.to.clkId) addLt(null, it.from.clkId, it.to.clkId) }
     } else {
+      // an edge holds only when both units run: hb is transitive, so an edge into a unit off the
+      // executed path would order its neighbours, which the model may relax
+      val unitGuards = unitGuards()
       ppos.forEachPair { i, j, enabled ->
         if (enabled) {
-          addHb(null, i, j)
+          addHb(listOfNotNull(unitGuards[i], unitGuards[j]).takeIf { it.isNotEmpty() }?.toAnd(), i, j)
         }
       }
     }
@@ -269,6 +272,16 @@ class IDLOcChecker<E : Event>(solverFactory: SolverFactory, private val isSc: Bo
     if (allDistinct) addNeq(clkGlobalVars.values)
     addNeq(clkAtomicVars.values)
     flush()
+  }
+
+  /** Whether each atomic unit runs (null: always), the disjunction of its events' guards. */
+  private fun unitGuards(): Array<Expr<BoolType>?> {
+    val byUnit = events.groupBy { it.clkId }
+    return Array(Event.clkSize) { clk ->
+      val evs = byUnit[clk] ?: return@Array null
+      if (evs.any { it.guard.isEmpty() }) null
+      else evs.map { it.guardExpr }.distinct().let { if (it.size == 1) it.first() else Or(it) }
+    }
   }
 
   override fun distinctModel(): SolverStatus? {

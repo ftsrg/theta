@@ -16,7 +16,16 @@
 package hu.bme.mit.theta.xcfa.analysis.oc
 
 import hu.bme.mit.theta.analysis.algorithm.oc.BooleanGlobalRelation
+import hu.bme.mit.theta.analysis.algorithm.oc.Event
+import hu.bme.mit.theta.analysis.algorithm.oc.EventType.WRITE
+import hu.bme.mit.theta.core.decl.Decls
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.Bool
+import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.xcfa.model.AtomicBeginLabel
+import hu.bme.mit.theta.xcfa.passes.concurrency.C11AccessMode
+import hu.bme.mit.theta.xcfa.utils.getFlatLabels
+import java.util.BitSet
 
 internal fun interface MemoryConsistencyModelFilter {
   operator fun invoke(
@@ -37,3 +46,46 @@ enum class XcfaOcMemoryConsistencyModel(internal val ppoModel: OcPpoModel) {
   TSO(OcPpoModel.TSO),
   PSO(OcPpoModel.PSO),
 }
+
+/**
+ * Whether the order of unit `i` before unit `j` is kept for the C11 orders of their accesses, in a
+ * hardware model that relaxes store-to-load (and with [storeReorder] store-to-store) order: a
+ * `seq_cst` fence or store orders both ways (mfence, xchg), a release store keeps earlier units.
+ */
+internal fun c11Pinned(
+  events: Map<VarDecl<*>, Map<Int, List<E>>>,
+  storeReorder: Boolean,
+): (Int, Int) -> Boolean {
+  val full = BitSet(Event.clkSize)
+  val release = BitSet(Event.clkSize)
+  events.values.forEach { byPid ->
+    byPid.values.forEach { evs ->
+      evs.forEach { e ->
+        val fence = e.c11Fence
+        if (fence != null) {
+          if (fence.sc) full.set(e.clkId)
+          else if (fence.release && storeReorder)
+            error("Feature not supported by OC checker: release fence under store reordering.")
+        } else if (e.type == WRITE) {
+          val tags = c11Tags(e)
+          if (tags.any { it.sc }) full.set(e.clkId)
+          else if (storeReorder && tags.any { it.release }) release.set(e.clkId)
+        }
+      }
+    }
+  }
+  return { i, j -> full[i] || full[j] || release[j] }
+}
+
+/** The location of the fence events of an event graph ([XcfaEvent.c11Fence]). */
+internal val C11_FENCE: VarDecl<BoolType> = Decls.Var("__theta_c11_fence", Bool())
+
+/** The [C11AccessMode] tags of the builtin [e] belongs to, for its own variable. */
+internal fun c11Tags(e: E): List<C11AccessMode> =
+  if (!e.inAtomicBlock) listOf()
+  else
+    e.edge
+      .getFlatLabels()
+      .filterIsInstance<AtomicBeginLabel>()
+      .mapNotNull { it.metadata as? C11AccessMode }
+      .filter { it.location == e.const.varDecl }

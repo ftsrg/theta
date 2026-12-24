@@ -16,6 +16,7 @@
 package hu.bme.mit.theta.xcfa.passes.concurrency
 
 import hu.bme.mit.theta.core.decl.Decls
+import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Add
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
@@ -38,7 +39,9 @@ import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CPo
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.integer.cbool.CBool
 import hu.bme.mit.theta.xcfa.model.AtomicBeginLabel
 import hu.bme.mit.theta.xcfa.model.AtomicEndLabel
+import hu.bme.mit.theta.xcfa.model.EmptyMetaData
 import hu.bme.mit.theta.xcfa.model.InvokeLabel
+import hu.bme.mit.theta.xcfa.model.MetaData
 import hu.bme.mit.theta.xcfa.model.NopLabel
 import hu.bme.mit.theta.xcfa.model.SequenceLabel
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
@@ -47,6 +50,7 @@ import hu.bme.mit.theta.xcfa.model.XcfaProcedureBuilder
 import hu.bme.mit.theta.xcfa.passes.ProcedurePass
 import hu.bme.mit.theta.xcfa.passes.splitIf
 import hu.bme.mit.theta.xcfa.utils.AssignStmtLabel
+import hu.bme.mit.theta.xcfa.utils.asConstantBigInteger
 
 /**
  * Lowers the GCC `__atomic_*` builtins and their C11 `<stdatomic.h>` `atomic_*` spellings into
@@ -57,10 +61,11 @@ import hu.bme.mit.theta.xcfa.utils.AssignStmtLabel
  * [UnresolvedInvokeToHavocPass] — turns each into its statement sequence between an
  * [AtomicBeginLabel] and an [AtomicEndLabel].
  *
- * Memory orders are ignored: the analysis is sequentially consistent, so a fence and any ordering
- * constraint hold vacuously. A pointer argument is used as an expression (not restricted to a base
- * variable like `CLibraryFunctionsPass.getParam`), so `__atomic_load_n(&a[i], …)` and `&s.f` work.
- * A call to a function the program defines under one of these names is left alone.
+ * Memory orders do not change the lowering; they are kept for weak-memory analyses as the
+ * [C11AccessMode] of the block's [AtomicBeginLabel], and a fence becomes an empty block with a
+ * [C11Fence]. A pointer argument is used as an expression (not restricted to a base variable like
+ * `CLibraryFunctionsPass.getParam`), so `__atomic_load_n(&a[i], …)` and `&s.f` work. A call to a
+ * function the program defines under one of these names is left alone.
  */
 class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
 
@@ -145,6 +150,12 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
       "atomic_fence_acq_rel",
       "atomic_fence_seq_cst",
     )
+
+  /** A fence that orders nothing between threads: a relaxed one, or a signal fence. */
+  private fun relaxedFence(name: String, args: List<Expr<*>>): Boolean =
+    "signal" in name ||
+      name == "atomic_fence_rlx" ||
+      (name.endsWith("thread_fence") && args.getOrNull(0)?.asConstantBigInteger()?.toInt() == 0)
 
   private fun handled(name: String) =
     name in loadNames ||
@@ -251,23 +262,80 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
    * transition there anyway, so emit the bare statements. `multiThreading` is set at parse time on
    * any `pthread` call, before this pass runs.
    */
-  private fun atomic(body: List<XcfaLabel>): List<XcfaLabel> =
-    if (parseContext.multiThreading) listOf(AtomicBeginLabel()) + body + listOf(AtomicEndLabel())
+  private fun atomic(body: List<XcfaLabel>, mode: MetaData): List<XcfaLabel> =
+    if (parseContext.multiThreading)
+      listOf(AtomicBeginLabel(mode)) + body + listOf(AtomicEndLabel())
     else body
+
+  /**
+   * The memory order of the builtin [name] called with [args], as a [C11AccessMode] (empty if the
+   * operated-on cell is not a plain variable, or if another pointer argument also points at it).
+   */
+  private fun accessMode(name: String, args: List<Expr<*>>): MetaData {
+    if (name == "atomic_init") return EmptyMetaData // an initialization, not an atomic access
+    val rmw =
+      name in exchangeNames ||
+        name in casValueNames ||
+        name in casPtrNames ||
+        name in fetchOldOps ||
+        name in opFetchNew ||
+        name in testAndSetNames
+    fun untagged(): MetaData =
+      if (rmw) C11AccessMode(null, false, false, rmw = true) else EmptyMetaData
+    val location = (directVar(args[0]) as? RefExpr<*>)?.decl as? VarDecl<*> ?: return untagged()
+    if (args.drop(1).any { (directVar(it) as? RefExpr<*>)?.decl == location }) return untagged()
+    val explicit = name.startsWith("__atomic") || name.endsWith("_explicit")
+    fun order(index: Int): Int? =
+      if (explicit) args.getOrNull(index)?.asConstantBigInteger()?.toInt()
+      else C11AccessMode.SEQ_CST
+    val cas = name in casValueNames || name in casPtrNames
+    val success = order(args.size - if (cas) 2 else 1)
+    val failure = if (cas) order(args.size - 1) else success
+    val acquire =
+      name !in storeNames &&
+        name !in clearNames &&
+        C11AccessMode.acquires(success) &&
+        C11AccessMode.acquires(failure)
+    val release = name !in loadNames && C11AccessMode.releases(success)
+    val sc = C11AccessMode.seqCst(success) && C11AccessMode.seqCst(failure)
+    return C11AccessMode(location, acquire, release, sc, rmw)
+  }
+
+  /** The [C11Fence] of the (non-relaxed) fence [name]. */
+  private fun fenceMode(name: String, args: List<Expr<*>>): C11Fence {
+    val order =
+      when (name) {
+        "atomic_fence_acq" -> C11AccessMode.ACQUIRE
+        "atomic_fence_rel" -> C11AccessMode.RELEASE
+        "atomic_fence_acq_rel" -> C11AccessMode.ACQ_REL
+        "atomic_fence",
+        "atomic_fence_seq_cst" -> C11AccessMode.SEQ_CST
+        else -> args.getOrNull(0)?.asConstantBigInteger()?.toInt()
+      }
+    return C11Fence(
+      C11AccessMode.acquires(order),
+      C11AccessMode.releases(order),
+      C11AccessMode.seqCst(order),
+    )
+  }
 
   private fun lower(invoke: InvokeLabel, builder: XcfaProcedureBuilder): List<XcfaLabel> {
     val name = invoke.name
     val ret = invoke.params[0] // params[0] is the (possibly unused, for void ops) return variable
     val args = invoke.params.drop(1)
 
-    if (name in fenceNames) return listOf(NopLabel)
+    if (name in fenceNames) {
+      if (relaxedFence(name, args)) return listOf(NopLabel)
+      return atomic(listOf(), fenceMode(name, args))
+    }
+    val mode = accessMode(name, args)
 
     if (name in loadNames) {
       // ret = *p  -- a single memory read, already atomic; the block keeps it uniform.
       // __atomic_load(p, ret_ptr, order) returns it by pointer instead: *ret_ptr = *p.
       val p = args[0]
       val target = if (name == "__atomic_load") cell(args[1]) else ret
-      return atomic(listOf(AssignStmtLabel(target, cell(p))))
+      return atomic(listOf(AssignStmtLabel(target, cell(p))), mode)
     }
 
     if (name in storeNames) {
@@ -276,7 +344,7 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
       val p = args[0]
       val pointee = pointeeOf(p)
       val value = if (name == "__atomic_store") cell(args[1]) else args[1]
-      return atomic(listOf(AssignStmtLabel(cell(p, pointee), pointee.castTo(value))))
+      return atomic(listOf(AssignStmtLabel(cell(p, pointee), pointee.castTo(value))), mode)
     }
 
     if (name in exchangeNames) {
@@ -291,14 +359,16 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
           listOf(
             AssignStmtLabel(cell(retPtr), cell(p, pointee)),
             AssignStmtLabel(cell(p, pointee), pointee.castTo(cell(valPtr))),
-          )
+          ),
+          mode,
         )
       } else {
         atomic(
           listOf(
             AssignStmtLabel(ret, cell(p, pointee)),
             AssignStmtLabel(cell(p, pointee), pointee.castTo(args[1])),
-          )
+          ),
+          mode,
         )
       }
     }
@@ -311,7 +381,8 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
         listOf(
           AssignStmtLabel(ret, cell(p, pointee)),
           AssignStmtLabel(cell(p, pointee), pointee.castTo(bitwise(op, ret, args[1], pointee))),
-        )
+        ),
+        mode,
       )
     }
 
@@ -321,7 +392,8 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
       val pointee = pointeeOf(p)
       val newValue = pointee.castTo(bitwise(op, cell(p, pointee), args[1], pointee))
       return atomic(
-        listOf(AssignStmtLabel(cell(p, pointee), newValue), AssignStmtLabel(ret, cell(p, pointee)))
+        listOf(AssignStmtLabel(cell(p, pointee), newValue), AssignStmtLabel(ret, cell(p, pointee))),
+        mode,
       )
     }
 
@@ -332,7 +404,7 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
       if (pointee !is CBool && pointee.width() != 8)
         throw UnsupportedFrontendElementException("$name on a non-byte object of type $pointee")
       if (name in clearNames)
-        return atomic(listOf(AssignStmtLabel(cell(p, pointee), pointee.nullValue)))
+        return atomic(listOf(AssignStmtLabel(cell(p, pointee), pointee.nullValue)), mode)
       val retType = CComplexType.getType(ret, parseContext)
       val wasSet =
         Neq(cast(cell(p, pointee), pointee.smtType), cast(pointee.nullValue, pointee.smtType))
@@ -346,12 +418,13 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
         listOf(
           AssignStmtLabel(ret, retWasSet),
           AssignStmtLabel(cell(p, pointee), pointee.unitValue),
-        )
+        ),
+        mode,
       )
     }
 
     if (name in casValueNames || name in casPtrNames) {
-      return lowerCas(invoke, builder, name in casValueNames)
+      return lowerCas(invoke, builder, name in casValueNames, mode)
     }
 
     error("AtomicFunctionsPass: unhandled atomic builtin $name")
@@ -375,6 +448,7 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
     invoke: InvokeLabel,
     builder: XcfaProcedureBuilder,
     desiredIsValue: Boolean,
+    mode: MetaData,
   ): List<XcfaLabel> {
     val ret = invoke.params[0]
     val args = invoke.params.drop(1)
@@ -412,7 +486,8 @@ class AtomicFunctionsPass(val parseContext: ParseContext) : ProcedurePass {
         AssignStmtLabel(cell(p, pointee), pointee.castTo(newAtP)),
         AssignStmtLabel(cell(expectedPtr, expPointee), expPointee.castTo(newAtExpected)),
         AssignStmtLabel(ret, retSuccess),
-      )
+      ),
+      mode,
     )
   }
 }
