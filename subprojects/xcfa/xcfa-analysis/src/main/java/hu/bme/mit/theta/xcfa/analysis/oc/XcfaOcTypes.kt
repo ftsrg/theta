@@ -35,20 +35,19 @@ import hu.bme.mit.theta.solver.javasmt.JavaSMTSolverFactory
 import hu.bme.mit.theta.xcfa.ErrorDetection
 import hu.bme.mit.theta.xcfa.ErrorDetection.DATA_RACE
 import hu.bme.mit.theta.xcfa.ErrorDetection.ERROR_LOCATION
-import hu.bme.mit.theta.xcfa.analysis.oc.XcfaOcMemoryConsistencyModel.SC
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
 import java.math.BigInteger
 import org.sosy_lab.java_smt.SolverContextFactory.Solvers.Z3
 
 @Suppress("unused")
 enum class OcDecisionProcedureType(
-  internal val checker: (SolverFactory, XcfaOcMemoryConsistencyModel) -> OcChecker<E>,
-  internal val supportsProperty: (ErrorDetection, XcfaOcMemoryConsistencyModel) -> Boolean,
+  internal val checker: (SolverFactory, OcPpoModel) -> OcChecker<E>,
+  internal val supportsProperty: (ErrorDetection, OcPpoModel) -> Boolean,
 ) {
 
   IDL(
-    { solver, mcm -> IDLOcChecker(solver, mcm == SC) },
-    { property, mcm -> property == ERROR_LOCATION || (property == DATA_RACE && mcm == SC) },
+    { solver, ppoModel -> IDLOcChecker(solver, ppoModel.isSc) },
+    { property, ppoModel -> property == ERROR_LOCATION || (property == DATA_RACE && ppoModel.isSc) },
   ),
   BASIC({ solver, _ -> BasicOcChecker(solver) }, { property, _ -> property == ERROR_LOCATION }),
   // The propagator API is implemented by JavaSMT; the CLI requires `Z3:new` for this procedure.

@@ -105,11 +105,13 @@ class XcfaOcChecker(
 ) : SafetyChecker<EmptyProof, Cex, XcfaPrec<UnitPrec>> {
 
   init {
-    check(decisionProcedure.supportsProperty(property.verifiedProperty, memoryModel)) {
+    check(decisionProcedure.supportsProperty(property.verifiedProperty, memoryModel.ppoModel)) {
       "Unsupported property by OC checker: $property. Consider using a specification" +
         "transformation."
     }
   }
+
+  private val ppoModel = memoryModel.ppoModel
 
   // cuts made before this checker (e.g. by the frontend) have no exit locations to query
   private val cutWithoutExits = xcfa.unsafeUnrollUsed
@@ -237,7 +239,7 @@ class XcfaOcChecker(
     /** Ordering conflicts of this event graph, valid for every query of the round. */
     private val lemmas = linkedSetOf<Expr<BoolType>>()
 
-    private val checker = decisionProcedure.checker(solverFactory, memoryModel)
+    private val checker = decisionProcedure.checker(solverFactory, ppoModel)
 
     init {
       logger.mainStep("Creating event graph...")
@@ -246,7 +248,7 @@ class XcfaOcChecker(
             xcfa,
             parseContext,
             property.verifiedProperty,
-            memoryModel == SC,
+            ppoModel.isSc,
             // the Z3 propagator crashes if its first check is an exit query under a solver scope
             decisionProcedure != OcDecisionProcedureType.PROPAGATOR,
           )
@@ -256,7 +258,7 @@ class XcfaOcChecker(
           " ${eg.rfs.values.sumOf { it.size }} read-from candidates," +
           " ${eg.violations.size} violations"
       )
-      memoryModel.filter(eg.events, eg.pos, eg.wss).let { (ppos, wss) ->
+      ppoModel.filter(eg.events, eg.pos, eg.wss).let { (ppos, wss) ->
         this.ppos = ppos
         this.wss = wss
       }
@@ -383,7 +385,7 @@ class XcfaOcChecker(
 
     private fun unsafeResult(checker: OcChecker<E>): SafetyResult<EmptyProof, Cex> {
       val races = races
-      return if (memoryModel == SC) {
+      return if (ppoModel.isSc) {
         val race = races?.let { racingPair(checker, it) }
         val trace =
           try {
