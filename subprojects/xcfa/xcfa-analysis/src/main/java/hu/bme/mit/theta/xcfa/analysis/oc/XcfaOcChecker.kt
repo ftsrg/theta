@@ -312,6 +312,9 @@ class XcfaOcChecker(
 
     private val wss: Map<VarDecl<*>, Set<R>>
 
+    /** Why the preserved program order may be weaker than the memory model's. */
+    private val orderInexact: String?
+
     /** Ordering conflicts of this event graph, valid for every query of the round. */
     private val lemmas = linkedSetOf<Expr<BoolType>>()
 
@@ -335,9 +338,10 @@ class XcfaOcChecker(
           " ${eg.rfs.values.sumOf { it.size }} read-from candidates," +
           " ${eg.violations.size} violations"
       )
-      ppoModel.filter(eg.events, eg.pos, eg.wss).let { (ppos, wss) ->
-        this.ppos = ppos
-        this.wss = wss
+      ppoModel.filter(eg.events, eg.pos, eg.wss).let {
+        ppos = it.ppo
+        wss = it.wss
+        orderInexact = it.inexact
       }
       logStatistics()
     }
@@ -467,7 +471,8 @@ class XcfaOcChecker(
 
     private fun unsafeResult(checker: OcChecker<E>): SafetyResult<EmptyProof, Cex> {
       val races = races
-      model.inexact(eg.events.values.flatMap { it.values.flatten() }, xcfa, c11Inexact)?.let {
+      val events = eg.events.values.flatMap { it.values.flatten() }
+      model.inexact(events, xcfa, c11Inexact, orderInexact)?.let {
         logger.mainStep("$memoryModel: the counterexample may be spurious ($it)")
         return SafetyResult.unknown()
       }

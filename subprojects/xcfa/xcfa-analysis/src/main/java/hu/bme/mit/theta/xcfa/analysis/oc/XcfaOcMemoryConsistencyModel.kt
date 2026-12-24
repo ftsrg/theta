@@ -15,7 +15,6 @@
  */
 package hu.bme.mit.theta.xcfa.analysis.oc
 
-import hu.bme.mit.theta.analysis.algorithm.oc.BooleanGlobalRelation
 import hu.bme.mit.theta.analysis.algorithm.oc.Event
 import hu.bme.mit.theta.analysis.algorithm.oc.EventType.WRITE
 import hu.bme.mit.theta.core.decl.Decls
@@ -26,17 +25,6 @@ import hu.bme.mit.theta.xcfa.model.AtomicBeginLabel
 import hu.bme.mit.theta.xcfa.passes.concurrency.C11AccessMode
 import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import java.util.BitSet
-
-internal fun interface MemoryConsistencyModelFilter {
-  operator fun invoke(
-    events: Map<VarDecl<*>, Map<Int, List<E>>>,
-    pos: List<R>,
-    wss: Map<VarDecl<*>, Set<R>>,
-  ): Pair<
-    BooleanGlobalRelation, // ppo
-    Map<VarDecl<*>, Set<R>>, // wss
-  >
-}
 
 /** The memory models of the OC checkers ([OcMemoryModel]). */
 @Suppress("unused")

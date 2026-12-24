@@ -174,6 +174,15 @@ internal class XcfaEvent(
     return valuesMeet(other)
   }
 
+  /** Whether [other] certainly accesses the same address (in the same partition). */
+  fun sameAddress(other: XcfaEvent): Boolean =
+    const !in memoryGarbages &&
+      other.const !in memoryGarbages &&
+      arrayStatic != null &&
+      arrayStatic == other.arrayStatic &&
+      offsetStatic != null &&
+      offsetStatic == other.offsetStatic
+
   // null also when the term reads a variable (see distinctDisplacements)
   private val offsetSplit by lazy {
     offset?.splitDisplacement()?.takeIf { (base, _) ->

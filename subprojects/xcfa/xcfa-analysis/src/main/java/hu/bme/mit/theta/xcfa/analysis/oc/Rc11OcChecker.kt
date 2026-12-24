@@ -87,7 +87,7 @@ internal object Rc11MemoryModel : OcMemoryModel {
     isolated: Set<Int>,
   ) = Rc11OcChecker(solverFactory, rc11Access(program), isolated)
 
-  override fun inexact(events: Collection<E>, program: XCFA, tags: String?) =
+  override fun inexact(events: Collection<E>, program: XCFA, tags: String?, order: String?) =
     rc11Inexact(events, tags, rc11Access(program))
 }
 

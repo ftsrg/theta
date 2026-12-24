@@ -30,10 +30,7 @@ import hu.bme.mit.theta.core.decl.VarDecl
 internal data class OcPpoModel(val relaxed: List<Relax>, val coherent: Boolean = true) {
 
   /** `[src]; po; [dst]`, only between different locations if [differentLocation]. */
-  data class Relax(val src: EventType, val dst: EventType, val differentLocation: Boolean) {
-    fun drops(v1: VarDecl<*>, type1: EventType, v2: VarDecl<*>, type2: EventType) =
-      type1 == src && type2 == dst && (!differentLocation || v1 != v2)
-  }
+  data class Relax(val src: EventType, val dst: EventType, val differentLocation: Boolean)
 
   val isSc: Boolean
     get() = relaxed.isEmpty() && coherent
@@ -50,22 +47,42 @@ internal data class OcPpoModel(val relaxed: List<Relax>, val coherent: Boolean =
   val pending: Boolean
     get() = relaxed.isNotEmpty()
 
-  val filter = MemoryConsistencyModelFilter { events, pos, wss ->
-    preservedPo(events, pos) to if (coherent) wss else mapOf()
+  /**
+   * The preserved program order between blocks and the write serializations; [Order.inexact] notes
+   * a dropped pair of memory accesses that may be to the same address.
+   */
+  data class Order(
+    val ppo: BooleanGlobalRelation,
+    val wss: Map<VarDecl<*>, Set<R>>,
+    val inexact: String? = null,
+  )
+
+  fun filter(
+    events: Map<VarDecl<*>, Map<Int, List<E>>>,
+    pos: List<R>,
+    wss: Map<VarDecl<*>, Set<R>>,
+  ): Order {
+    val (ppo, inexact) = preservedPo(events, pos)
+    return Order(ppo, if (coherent) wss else mapOf(), inexact)
   }
+
+  /** A variable access, or a memory access [e] whose address is compared per event. */
+  private class Access(val v: VarDecl<*>, val type: EventType, val e: E?)
 
   private fun preservedPo(
     events: Map<VarDecl<*>, Map<Int, List<E>>>,
     pos: List<R>,
-  ): BooleanGlobalRelation {
+  ): Pair<BooleanGlobalRelation, String?> {
     val closed = closedPo(pos)
-    if (relaxed.isEmpty()) return closed
-    val access = Array(Event.clkSize) { mutableMapOf<VarDecl<*>, MutableSet<EventType>>() }
+    if (relaxed.isEmpty()) return closed to null
+    val access = Array(Event.clkSize) { linkedMapOf<Any, Access>() }
     val pid = arrayOfNulls<Int>(Event.clkSize)
     events.values.forEach { byPid ->
       byPid.values.forEach { evs ->
         evs.forEach { e ->
-          access[e.clkId].getOrPut(e.const.varDecl) { mutableSetOf() }.add(e.type)
+          val v = e.const.varDecl
+          if (e.array == null) access[e.clkId].putIfAbsent(v to e.type, Access(v, e.type, null))
+          else access[e.clkId][e] = Access(v, e.type, e)
           check(pid[e.clkId] == null || pid[e.clkId] == e.pid)
           pid[e.clkId] = e.pid
         }
@@ -73,16 +90,31 @@ internal data class OcPpoModel(val relaxed: List<Relax>, val coherent: Boolean =
     }
     val pinned =
       c11Pinned(events, storeReorder = relaxed.any { it.src == WRITE && it.dst == WRITE })
-    fun dropped(i: Int, j: Int) =
-      pid[i] == pid[j] &&
-        !pinned(i, j) &&
-        access[i].all { (v1, a1) ->
-          access[j].all { (v2, a2) ->
-            a1.all { t1 -> a2.all { t2 -> relaxed.any { it.drops(v1, t1, v2, t2) } } }
+    var inexact: String? = null
+    fun dropped(i: Int, j: Int): Boolean {
+      if (pid[i] != pid[j] || pinned(i, j)) return false
+      var mayAlias: Pair<E, E>? = null
+      val all =
+        access[i].values.all { a ->
+          access[j].values.all { b ->
+            val (e1, e2) = a.e to b.e
+            // memory accesses of one partition are relaxed unless certainly at the same address
+            val sameAddress = e1 != null && e2 != null && a.v == b.v && e1.sameAddress(e2)
+            val different = a.v != b.v || e1 != null && e2 != null && !sameAddress
+            relaxed
+              .any { it.src == a.type && it.dst == b.type && (!it.differentLocation || different) }
+              .also {
+                if (it && a.v == b.v && different && e1!!.potentialSameMemory(e2!!))
+                  mayAlias = e1 to e2
+              }
           }
         }
+      if (all && inexact == null)
+        mayAlias?.let { (e1, e2) -> inexact = "reordered ${e1.const} and ${e2.const} may alias" }
+      return all
+    }
     closed.forEachPair { i, j, b -> if (b && dropped(i, j)) closed[i, j] = false }
-    return closed
+    return closed to inexact
   }
 
   companion object {

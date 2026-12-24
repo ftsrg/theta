@@ -276,7 +276,10 @@ class XcfaOcCheckerTest {
     Assertions.assertEquals(!safe, result.isUnsafe)
   }
 
-  /** Under hardware models, C11 orders keep stores before later loads, and unknown orders fail. */
+  /**
+   * Under hardware models, C11 orders keep stores before later loads; unknown orders and accesses
+   * reordered while they may alias fail.
+   */
   @ParameterizedTest
   @CsvSource(
     "/51sb_plain_unsafe.c,TSO,UNSAFE",
@@ -288,6 +291,10 @@ class XcfaOcCheckerTest {
     "/51sb_dynamic_order.c,TSO,UNKNOWN",
     "/51sb_dynamic_order.c,PSO,UNKNOWN",
     "/51sb_dynamic_order.c,SC,SAFE",
+    "/52sb_struct_unsafe.c,TSO,UNSAFE",
+    "/52sb_heap.c,TSO,UNKNOWN",
+    "/52sb_heap.c,PSO,UNKNOWN",
+    "/52sb_heap.c,SC,SAFE",
   )
   fun testStoreBuffering(
     program: String,

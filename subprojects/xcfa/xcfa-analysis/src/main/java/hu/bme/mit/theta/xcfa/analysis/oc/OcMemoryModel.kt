@@ -64,9 +64,10 @@ internal interface OcMemoryModel {
 
   /**
    * Why a consistent execution of the [events] of [program] may not be one of the model, or null if
-   * the encoding is exact; [tags] is why the C11 tags of the program are inexact.
+   * the encoding is exact; [tags] is why the C11 tags of the program are inexact, [order] why the
+   * preserved program order of the graph is ([OcPpoModel.filter]).
    */
-  fun inexact(events: Collection<E>, program: XCFA, tags: String?): String?
+  fun inexact(events: Collection<E>, program: XCFA, tags: String?, order: String?): String?
 }
 
 /** A model given by its preserved program order alone, decided by the [OcDecisionProcedureType]. */
@@ -108,6 +109,6 @@ internal class OcPpoMemoryModel(override val ppoModel: OcPpoModel) : OcMemoryMod
     return decisionProcedure.checker(solverFactory, ppoModel)
   }
 
-  override fun inexact(events: Collection<E>, program: XCFA, tags: String?): String? =
-    if (ppoModel.relaxed.isEmpty()) null else c11Inexact(events, tags)
+  override fun inexact(events: Collection<E>, program: XCFA, tags: String?, order: String?) =
+    if (ppoModel.relaxed.isEmpty()) null else order ?: c11Inexact(events, tags)
 }
