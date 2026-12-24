@@ -38,6 +38,10 @@ internal data class OcPpoModel(val relaxed: List<Relax>, val coherent: Boolean =
   val isSc: Boolean
     get() = relaxed.isEmpty() && coherent
 
+  /** Coherence and an acyclic `po | rf`, on which pruning read-from candidates relies. */
+  val prunable: Boolean
+    get() = coherent && relaxed.all { it.src == WRITE && it.dst == READ }
+
   val filter = MemoryConsistencyModelFilter { events, pos, wss ->
     preservedPo(events, pos) to if (coherent) wss else mapOf()
   }

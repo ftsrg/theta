@@ -248,7 +248,7 @@ class XcfaOcChecker(
             xcfa,
             parseContext,
             property.verifiedProperty,
-            ppoModel.isSc,
+            ppoModel.prunable,
             // the Z3 propagator crashes if its first check is an exit query under a solver scope
             decisionProcedure != OcDecisionProcedureType.PROPAGATOR,
             fences = ppoModel.relaxed.isNotEmpty(),
