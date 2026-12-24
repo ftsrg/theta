@@ -145,6 +145,41 @@ class UnrollPass(
   private val unusedLocRemovalPass = UnusedLocRemovalPass()
 
   /**
+   * The live variables of [liveVars], with the edges they were computed on: each loop asks for
+   * them, so they are recomputed only when the procedure changed (edges are immutable).
+   */
+  private class LiveCache(
+    val builder: XcfaProcedureBuilder,
+    val edges: Set<XcfaEdge>,
+    val locals: Set<VarDecl<*>>,
+    val live: Map<XcfaLocation, Set<VarDecl<*>>>,
+  )
+
+  private var liveCache: LiveCache? = null
+
+  private val cachedLiveVars: (XcfaProcedureBuilder) -> Map<XcfaLocation, Set<VarDecl<*>>> =
+    ::liveVars
+
+  private fun liveVars(builder: XcfaProcedureBuilder): Map<XcfaLocation, Set<VarDecl<*>>> {
+    val edges = builder.getEdges()
+    val locals = builder.getVars() + builder.getParams().map { it.first }
+    liveCache?.let {
+      if (
+        it.builder === builder &&
+          it.edges.size == edges.size &&
+          edges.all { e -> e in it.edges } &&
+          it.locals == locals
+      )
+        return it.live
+    }
+    val snapshot = Collections.newSetFromMap(IdentityHashMap<XcfaEdge, Boolean>())
+    snapshot.addAll(edges)
+    return strongLiveVars(builder, strong = ignoreDeadStores).also {
+      liveCache = LiveCache(builder, snapshot, locals, it)
+    }
+  }
+
+  /**
    * Which procedures are recursive, decided once for the whole program.
    *
    * The pass instance is reused across procedures, and expanding a call rewrites the *callee's*
@@ -215,6 +250,10 @@ class UnrollPass(
     val collapseBusyWaits: Boolean = false,
     val ignoreDeadStores: Boolean = true,
     val globalVars: Set<VarDecl<*>> = emptySet(),
+    /** The procedure's live variables; one instance per pass, so loops still compare equal. */
+    val liveVars: (XcfaProcedureBuilder) -> Map<XcfaLocation, Set<VarDecl<*>>> = {
+      strongLiveVars(it, strong = ignoreDeadStores)
+    },
   ) {
 
     /** The loop variable's value at each iteration, filled by [count] when [substituteLoopVar]. */
@@ -390,8 +429,9 @@ class UnrollPass(
         loopEdges
           .flatMap { it.label.collectVarsWithAccessType().filter { a -> a.value.isWritten }.keys }
           .filter { it !in globalVars }
+      if (writtenLocals.isEmpty()) return@lazy true
       // Locals live at [loopStart] in the whole procedure (back edge and loop exits included).
-      val live = strongLiveVars(builder, strong = ignoreDeadStores)[loopStart] ?: emptySet()
+      val live = liveVars(builder)[loopStart] ?: emptySet()
       writtenLocals.none { it in live }
     }
 
@@ -832,6 +872,7 @@ class UnrollPass(
         collapseBusyWaits = collapseBusyWaits,
         ignoreDeadStores = ignoreDeadStores,
         globalVars = globalVars,
+        liveVars = cachedLiveVars,
       )
       .also { if (it in testedLoops) return null }
   }
