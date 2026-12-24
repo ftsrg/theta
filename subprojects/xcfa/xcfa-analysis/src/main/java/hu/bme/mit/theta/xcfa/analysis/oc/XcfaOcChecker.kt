@@ -51,6 +51,7 @@ import hu.bme.mit.theta.xcfa.analysis.oc.XcfaOcMemoryConsistencyModel.SC
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.model.optimizeFurther
 import hu.bme.mit.theta.xcfa.passes.*
+import hu.bme.mit.theta.xcfa.passes.concurrency.C11AccessMode
 import hu.bme.mit.theta.xcfa.passes.concurrency.MutexToVarPass
 import hu.bme.mit.theta.xcfa.passes.loops.SpinLoopEffectPass
 import hu.bme.mit.theta.xcfa.passes.loops.UnrollCut
@@ -105,13 +106,17 @@ class XcfaOcChecker(
 ) : SafetyChecker<EmptyProof, Cex, XcfaPrec<UnitPrec>> {
 
   init {
-    check(decisionProcedure.supportsProperty(property.verifiedProperty, memoryModel.ppoModel)) {
-      "Unsupported property by OC checker: $property. Consider using a specification" +
-        "transformation."
+    check(memoryModel.model.supportsProperty(property.verifiedProperty, decisionProcedure)) {
+      "Unsupported property by OC checker under $memoryModel: $property. Consider using a" +
+        " specification transformation."
     }
   }
 
-  private val ppoModel = memoryModel.ppoModel
+  private val model = memoryModel.model
+
+  private val ppoModel = model.ppoModel
+
+  private val c11Inexact = C11AccessMode.inexact(xcfa)
 
   // cuts made before this checker (e.g. by the frontend) have no exit locations to query
   private val cutWithoutExits = xcfa.unsafeUnrollUsed
@@ -206,8 +211,8 @@ class XcfaOcChecker(
     val xcfa =
       xcfa.optimizeFurther(
         ProcedurePassManager(
-          listOf(
-            SpinLoopEffectPass(property),
+          listOfNotNull(
+            SpinLoopEffectPass(property).takeIf { model.spinLoopEffects },
             UnrollPass(
               bound,
               parseContext = parseContext,
@@ -219,7 +224,7 @@ class XcfaOcChecker(
             // addresses
             ReferenceElimination(parseContext),
             AssumeFalseRemovalPass(property),
-            MutexToVarPass(),
+            MutexToVarPass(rwLockWord = model.rwLockWord),
           )
         )
       )
@@ -239,7 +244,7 @@ class XcfaOcChecker(
     /** Ordering conflicts of this event graph, valid for every query of the round. */
     private val lemmas = linkedSetOf<Expr<BoolType>>()
 
-    private val checker = decisionProcedure.checker(solverFactory, ppoModel)
+    private val checker = model.checker(decisionProcedure, solverFactory, xcfa)
 
     init {
       logger.mainStep("Creating event graph...")
@@ -251,7 +256,7 @@ class XcfaOcChecker(
             ppoModel.prunable,
             // the Z3 propagator crashes if its first check is an exit query under a solver scope
             decisionProcedure != OcDecisionProcedureType.PROPAGATOR,
-            ppoModel.relaxed.isNotEmpty().let { EventGraphOptions(c11Fences = it, rmwFences = it) },
+            model.eventGraphOptions,
           )
           .create()
       logger.info(
@@ -325,7 +330,8 @@ class XcfaOcChecker(
               // the lemmas are redundant hints, and the search is quadratic in the read-from
               // candidates
               val conflicts =
-                if (eg.rfs.values.sumOf { it.size } > MAX_AUTO_CONFLICT_RFS) listOf()
+                if (!model.autoConflicts || eg.rfs.values.sumOf { it.size } > MAX_AUTO_CONFLICT_RFS)
+                  listOf()
                 else conflictFinder.findConflicts(eg.events, ppos, eg.rfs, logger)
               lemmas.addAll(conflicts.map { Not(it.expr) })
               logger.info("Auto conflicts: ${conflicts.size}")
@@ -386,7 +392,11 @@ class XcfaOcChecker(
 
     private fun unsafeResult(checker: OcChecker<E>): SafetyResult<EmptyProof, Cex> {
       val races = races
-      return if (ppoModel.isSc) {
+      model.inexact(eg.events.values.flatMap { it.values.flatten() }, xcfa, c11Inexact)?.let {
+        logger.mainStep("$memoryModel: the counterexample may be spurious ($it)")
+        return SafetyResult.unknown()
+      }
+      return if (model.traces) {
         val race = races?.let { racingPair(checker, it) }
         val trace =
           try {

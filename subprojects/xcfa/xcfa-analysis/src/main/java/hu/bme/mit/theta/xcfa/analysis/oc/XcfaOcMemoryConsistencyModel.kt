@@ -38,13 +38,13 @@ internal fun interface MemoryConsistencyModelFilter {
   >
 }
 
-/** The memory models of the OC checkers, each a CAT model ([OcPpoModel]). */
+/** The memory models of the OC checkers ([OcMemoryModel]). */
 @Suppress("unused")
-enum class XcfaOcMemoryConsistencyModel(internal val ppoModel: OcPpoModel) {
-  SC(OcPpoModel.SC),
-  WSC(OcPpoModel.WSC),
-  TSO(OcPpoModel.TSO),
-  PSO(OcPpoModel.PSO),
+enum class XcfaOcMemoryConsistencyModel(internal val model: OcMemoryModel) {
+  SC(OcPpoMemoryModel(OcPpoModel.SC)),
+  WSC(OcPpoMemoryModel(OcPpoModel.WSC)),
+  TSO(OcPpoMemoryModel(OcPpoModel.TSO)),
+  PSO(OcPpoMemoryModel(OcPpoModel.PSO)),
 }
 
 /**
