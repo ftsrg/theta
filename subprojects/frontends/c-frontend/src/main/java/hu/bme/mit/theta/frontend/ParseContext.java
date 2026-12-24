@@ -121,7 +121,7 @@ public class ParseContext {
     private final Map<BigInteger, BigInteger> staticObjectParents = new LinkedHashMap<>();
     private final Set<BigInteger> staticUnions = new LinkedHashSet<>();
 
-    private final FlatAddressSpace flatAddressSpace = new FlatAddressSpace();
+    private FlatAddressSpace flatAddressSpace = new FlatAddressSpace();
     // ghost memory base -> the value of its cells that nothing wrote
     private final Map<Expr<?>, Expr<?>> ghostMemoryBases = new LinkedHashMap<>();
 
@@ -298,6 +298,14 @@ public class ParseContext {
 
     public FlatAddressSpace getFlatAddressSpace() {
         return flatAddressSpace;
+    }
+
+    /**
+     * Starts the static address line afresh, for a reparse into this context: the failed attempt
+     * may have sealed it, and its slots belong to objects the reparse creates anew.
+     */
+    public void resetFlatAddressSpace() {
+        flatAddressSpace = new FlatAddressSpace();
     }
 
     public void registerGhostMemoryBase(Expr<?> base, Expr<?> unwritten) {

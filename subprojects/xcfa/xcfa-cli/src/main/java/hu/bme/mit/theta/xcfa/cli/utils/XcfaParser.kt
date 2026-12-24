@@ -314,6 +314,8 @@ private fun parseC(
             parseContext.arithmetic != ArchitectureConfig.ArithmeticType.bitvector)
       if (revisable) {
         parseContext.arithmetic = ArchitectureConfig.ArithmeticType.bitvector
+        // the failed attempt may have sealed the static address line (flat memory model)
+        parseContext.resetFlatAddressSpace()
         logger.write(Logger.Level.INFO, "Retrying parsing with bitvector arithmetic...\n")
         val stream = FileInputStream(input)
         val xcfa =
