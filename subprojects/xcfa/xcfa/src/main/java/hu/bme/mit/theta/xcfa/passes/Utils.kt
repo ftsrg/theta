@@ -257,14 +257,14 @@ fun getLoopElements(backEdge: XcfaEdge): Pair<Set<XcfaLocation>, Set<XcfaEdge>> 
   return locs to edges
 }
 
-private fun getLoopEdges(initLoc: XcfaLocation): Set<XcfaEdge> {
-  val loopEdges = mutableSetOf<XcfaEdge>()
+/** The back edges of a depth-first search. Their targets are the loop heads. */
+private fun getBackEdges(initLoc: XcfaLocation): List<XcfaEdge> {
+  val backEdges = mutableListOf<XcfaEdge>()
   // Identity sets: hashing an edge hashes its whole label, and a stack lookup is linear. They are
   // correct only if each edge endpoint is the object held in `locs`, which
   // XcfaProcedureBuilder.checkEdgesHaveLocations enforces after each pass.
   val visited = Collections.newSetFromMap(IdentityHashMap<XcfaEdge, Boolean>())
   val onStack = Collections.newSetFromMap(IdentityHashMap<XcfaLocation, Boolean>())
-  val searched = IdentityHashMap<XcfaLocation, MutableList<XcfaEdge?>>()
   val stack = Stack<XcfaLocation>()
   stack.push(initLoc)
   onStack.add(initLoc)
@@ -277,21 +277,33 @@ private fun getLoopEdges(initLoc: XcfaLocation): Set<XcfaEdge> {
     }
     visited.add(edge)
     if (edge.target in onStack) {
-      // getLoopElements depends only on the loop head and its single non-loop edge, if any, and a
-      // head can have many back edges: search each such pair once.
-      val entry = edge.target.incomingEdges.filter { it != edge }.singleOrNull()
-      val entries = searched.getOrPut(edge.target) { mutableListOf() }
-      if (entries.none { it === entry }) {
-        entries.add(entry)
-        loopEdges.addAll(getLoopElements(edge).second)
-      }
+      backEdges.add(edge)
     } else {
       stack.push(edge.target)
       onStack.add(edge.target)
     }
   }
+  return backEdges
+}
+
+private fun getLoopEdges(initLoc: XcfaLocation): Set<XcfaEdge> {
+  val loopEdges = mutableSetOf<XcfaEdge>()
+  val searched = IdentityHashMap<XcfaLocation, MutableList<XcfaEdge?>>()
+  for (edge in getBackEdges(initLoc)) {
+    // getLoopElements depends only on the loop head and its single non-loop edge, if any, and a
+    // head can have many back edges: search each such pair once.
+    val entry = edge.target.incomingEdges.filter { it != edge }.singleOrNull()
+    val entries = searched.getOrPut(edge.target) { mutableListOf() }
+    if (entries.none { it === entry }) {
+      entries.add(entry)
+      loopEdges.addAll(getLoopElements(edge).second)
+    }
+  }
   return loopEdges
 }
+
+val XcfaProcedureBuilder.loopHeads: Set<XcfaLocation>
+  get() = getBackEdges(initLoc).map { it.target }.toSet()
 
 val XcfaProcedureBuilder.loopEdges: Set<XcfaEdge>
   get() = getLoopEdges(initLoc)
