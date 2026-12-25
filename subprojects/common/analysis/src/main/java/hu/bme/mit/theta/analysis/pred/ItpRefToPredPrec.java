@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -22,6 +22,7 @@ import hu.bme.mit.theta.analysis.expr.refinement.RefutationToPrec;
 import hu.bme.mit.theta.analysis.pred.ExprSplitters.ExprSplitter;
 import hu.bme.mit.theta.common.Utils;
 import hu.bme.mit.theta.core.type.Expr;
+import hu.bme.mit.theta.core.type.anytype.PrimeExpr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
 import java.util.Collection;
 
@@ -37,9 +38,17 @@ public class ItpRefToPredPrec implements RefutationToPrec<PredPrec, ItpRefutatio
     @Override
     public PredPrec toPrec(final ItpRefutation refutation, final int index) {
         final Expr<BoolType> expr = refutation.get(index);
-        final Collection<Expr<BoolType>> exprs = exprSplitter.apply(expr);
+        // Solvers may return invalid interpolants, e.g., for nonlinear arithmetic. These refer to
+        // later steps of the trace, but a predicate describes a single state.
+        final Collection<Expr<BoolType>> exprs =
+                exprSplitter.apply(expr).stream().filter(e -> !hasPrime(e)).toList();
         final PredPrec prec = PredPrec.of(exprs);
         return prec;
+    }
+
+    private static boolean hasPrime(final Expr<?> expr) {
+        return expr instanceof PrimeExpr
+                || expr.getOps().stream().anyMatch(ItpRefToPredPrec::hasPrime);
     }
 
     @Override
