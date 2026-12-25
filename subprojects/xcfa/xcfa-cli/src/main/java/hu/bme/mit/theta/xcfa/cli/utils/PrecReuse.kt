@@ -17,7 +17,6 @@
 package hu.bme.mit.theta.xcfa.cli.utils
 
 import com.google.common.base.Preconditions
-import com.google.common.collect.Lists
 import hu.bme.mit.theta.analysis.Prec
 import hu.bme.mit.theta.analysis.expl.ExplPrec
 import hu.bme.mit.theta.analysis.pred.PredPrec
@@ -45,6 +44,7 @@ import hu.bme.mit.theta.solver.smtlib.impl.generic.GenericSmtLibDeclTransformer
 import hu.bme.mit.theta.solver.smtlib.impl.generic.GenericSmtLibSymbolTable
 import hu.bme.mit.theta.solver.smtlib.impl.generic.GenericSmtLibTermTransformer
 import hu.bme.mit.theta.solver.smtlib.impl.generic.GenericSmtLibTransformationManager
+import hu.bme.mit.theta.solver.smtlib.impl.generic.SmtLibDereferenceDecls
 import hu.bme.mit.theta.solver.smtlib.solver.SmtLibSolverException
 import hu.bme.mit.theta.solver.smtlib.solver.model.SmtLibModel
 import hu.bme.mit.theta.solver.smtlib.solver.parser.GeneralResponse
@@ -234,31 +234,37 @@ class GenericPredPrecSerializer : PredPrecSerializer {
 
     val quotedVarLookup = prec.usedVars.associateWith { Decls.Const(it.toSymbol(), it.type) }
 
-    val varDecls =
-      quotedVarLookup.values.joinToString(separator = "\n") { declTransformer.toDeclaration(it) }
+    val varDecls = quotedVarLookup.values.map { declTransformer.toDeclaration(it) }
 
+    val preds = (prec as PredPrec).preds.map { ExprUtils.changeDecls(it, quotedVarLookup) }
     val predicates =
-      (prec as PredPrec)
-        .preds
-        .map { pred -> ExprUtils.changeDecls(pred, quotedVarLookup) }
-        .mapNotNull {
-          try {
-            transformationManager.toTerm(it)
-          } catch (e: Exception) {
-            logger.writeln(
-              INFO,
-              "WARNING: Couldn't serialize precision predicate, skipping it (%s)",
-              e.message,
-            )
-            null
-          }
+      preds.mapNotNull {
+        try {
+          transformationManager.toTerm(it)
+        } catch (e: Exception) {
+          logger.writeln(
+            INFO,
+            "WARNING: Couldn't serialize precision predicate, skipping it (%s)",
+            e.message,
+          )
+          null
         }
+      }
     val joinedPreds = predicates.joinToString(separator = "\n") { "(assert $it)" }
+
+    // The deref functions get their names when the predicates are transformed
+    val derefDecls =
+      preds
+        .flatMap(SmtLibDereferenceDecls::collect)
+        .distinct()
+        .filter(symbolTable::definesConst)
+        .map(symbolTable::getDeclaration)
+    val decls = (varDecls + derefDecls).joinToString(separator = "\n")
 
     logger.writeln(INFO, "FinalPrecisionsUsed: ${prec.preds.size}")
     logger.writeln(INFO, "FinalPrecisionsExported: ${predicates.size}")
 
-    return (if (varDecls.isNotEmpty()) "$varDecls\n\n" else "") + "*:\n$joinedPreds"
+    return (if (decls.isNotEmpty()) "$decls\n\n" else "") + "*:\n$joinedPreds"
   }
 
   override fun parse(
@@ -274,11 +280,13 @@ class GenericPredPrecSerializer : PredPrecSerializer {
     val funDecls = savedPrec.funDeclarations
 
     funDecls.forEach { (name, def) ->
-      var type = transformSort(def.get2())
-      for (s in Lists.reverse(def.get1())) {
-        type = FuncType.of(transformSort(s), type)
-      }
-      symbolTable.put(Decls.Const(name, type), name, def.get3())
+      val params = def.get1().map(::transformSort)
+      val result = transformSort(def.get2())
+      val decl =
+        if (name.startsWith("deref_") && params.size == 3)
+          SmtLibDereferenceDecls.funcDecl(params[0], params[1], result)
+        else Decls.Const(name, params.foldRight(result) { param, type -> FuncType.of(param, type) })
+      symbolTable.put(decl, name, def.get3())
     }
 
     val varLookup =
