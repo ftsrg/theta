@@ -35,6 +35,7 @@ import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArithmeticType
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CPointer
 import hu.bme.mit.theta.xcfa.ExactCPrinter
 import java.math.BigInteger
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -126,6 +127,16 @@ class ExactCPrinterTest {
     )
     assertNull(print(Leq(Neg(limit), x)))
     assertNull(print(Eq(y, Neg(Int(-limit.value)))))
+  }
+
+  @Test
+  fun testPointersAreOnlyComparedWithPointersAndNull() {
+    val pointer = Var("main::p", Int())
+    parseContext.metadata.create(pointer.ref, "cType", CPointer(null, null, parseContext))
+    val printer = ExactCPrinter(mapOf(xDecl to "x", pointer to "p"), parseContext)
+    assertEquals("(((void *)p) == ((void *)0))", printer.print(Eq(pointer.ref, Int(0))))
+    assertNull(printer.print(Eq(pointer.ref, Int(5))))
+    assertNull(printer.print(Eq(pointer.ref, x)))
   }
 
   @Test

@@ -705,14 +705,18 @@ class ExactCPrinter(
       is IffExpr -> bool(e.leftOp)?.let { l -> bool(e.rightOp)?.let { r -> "(!$l == !$r)" } }
       is XorExpr -> bool(e.leftOp)?.let { l -> bool(e.rightOp)?.let { r -> "(!$l != !$r)" } }
       is IteExpr<*> -> if (e.type is BoolType) ite(e.cond, bool(e.then), bool(e.`else`)) else null
-      is IntEqExpr -> intCompare(e.leftOp, "==", e.rightOp)
-      is IntNeqExpr -> intCompare(e.leftOp, "!=", e.rightOp)
+      is IntEqExpr ->
+        pointerCompare(e.leftOp, "==", e.rightOp) ?: intCompare(e.leftOp, "==", e.rightOp)
+      is IntNeqExpr ->
+        pointerCompare(e.leftOp, "!=", e.rightOp) ?: intCompare(e.leftOp, "!=", e.rightOp)
       is IntLtExpr -> intCompare(e.leftOp, "<", e.rightOp)
       is IntLeqExpr -> intCompare(e.leftOp, "<=", e.rightOp)
       is IntGtExpr -> intCompare(e.leftOp, ">", e.rightOp)
       is IntGeqExpr -> intCompare(e.leftOp, ">=", e.rightOp)
-      is BvEqExpr -> bvCompare(e.leftOp, "==", e.rightOp)
-      is BvNeqExpr -> bvCompare(e.leftOp, "!=", e.rightOp)
+      is BvEqExpr ->
+        pointerCompare(e.leftOp, "==", e.rightOp) ?: bvCompare(e.leftOp, "==", e.rightOp)
+      is BvNeqExpr ->
+        pointerCompare(e.leftOp, "!=", e.rightOp) ?: bvCompare(e.leftOp, "!=", e.rightOp)
       is BvULtExpr -> bvCompare(e.leftOp, "<", e.rightOp)
       is BvULeqExpr -> bvCompare(e.leftOp, "<=", e.rightOp)
       is BvUGtExpr -> bvCompare(e.leftOp, ">", e.rightOp)
@@ -732,6 +736,24 @@ class ExactCPrinter(
 
   private fun ite(cond: Expr<*>, then: String?, otherwise: String?): String? =
     bool(cond)?.let { c -> then?.let { t -> otherwise?.let { o -> "($c ? $t : $o)" } } }
+
+  private fun pointerCompare(left: Expr<*>, op: String, right: Expr<*>): String? {
+    val l = pointer(left) ?: return null
+    val r = pointer(right) ?: return null
+    return "($l $op $r)"
+  }
+
+  /** A pointer variable or the null pointer. */
+  private fun pointer(e: Expr<*>): String? =
+    when (e) {
+      is RefExpr<*> ->
+        names[e.decl]
+          ?.takeIf { CComplexType.getType(e.decl.ref, parseContext) is CPointer }
+          ?.let { "((void *)$it)" }
+      is IntLitExpr -> "((void *)0)".takeIf { e.value.signum() == 0 }
+      is BvLitExpr -> "((void *)0)".takeIf { e.value.none { bit -> bit } }
+      else -> null
+    }
 
   private fun intCompare(left: Expr<*>, op: String, right: Expr<*>): String? {
     val l = int(left)
