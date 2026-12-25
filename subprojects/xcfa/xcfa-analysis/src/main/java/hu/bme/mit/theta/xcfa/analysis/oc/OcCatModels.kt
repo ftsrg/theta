@@ -115,17 +115,13 @@ internal object OcCatModels {
   val ALPHA = cat("ALPHA") { acyclic(ppo(R * R) or c11Barriers or rf or co or fr) }
 
   /** RC11 (Lahav et al., PLDI 2017), with every access atomic. */
-  val RC11 = rc11("RC11", declaredWindow = WindowState.OWN_STATE, accelerator = Rc11Accelerator)
+  val RC11 = rc11("RC11", accelerator = Rc11Accelerator)
 
   /** [RC11] by the generic encoding, to cross-check [Rc11Accelerator]. */
   val RC11_CAT = rc11("RC11_CAT")
 
-  private fun rc11(
-    name: String,
-    declaredWindow: WindowState? = null,
-    accelerator: CatAccelerator? = null,
-  ) =
-    cat(name, failedCasReads = true, declaredWindow = declaredWindow, accelerator = accelerator) {
+  private fun rc11(name: String, accelerator: CatAccelerator? = null) =
+    cat(name, failedCasReads = true, accelerator = accelerator) {
       val rs = ident(W) then poloc.opt then ident(W) then (rf then rmw).star
       val sw =
         ident(REL) then

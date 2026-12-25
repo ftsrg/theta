@@ -185,7 +185,11 @@ class IDLOcChecker<E : Event>(solverFactory: SolverFactory, private val isSc: Bo
       val unitGuards = unitGuards()
       ppos.forEachPair { i, j, enabled ->
         if (enabled) {
-          addHb(listOfNotNull(unitGuards[i], unitGuards[j]).takeIf { it.isNotEmpty() }?.toAnd(), i, j)
+          addHb(
+            listOfNotNull(unitGuards[i], unitGuards[j]).takeIf { it.isNotEmpty() }?.toAnd(),
+            i,
+            j,
+          )
         }
       }
     }

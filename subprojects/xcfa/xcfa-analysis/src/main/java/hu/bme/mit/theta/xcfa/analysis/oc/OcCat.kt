@@ -184,6 +184,37 @@ internal sealed class CatRel {
         else -> true
       }
 
+  /**
+   * In positive CAT: no difference except from a relation [byLabels], and the atomic units only as
+   * [Cat.rmw]. The relation of a sub-graph is then contained in the one of the graph.
+   */
+  val positive: Boolean
+    get() =
+      when (this) {
+        Cat.rmw -> true
+        Int,
+        Unit -> false
+        is Union -> disjuncts.all { it.positive }
+        is Inter -> left.positive && right.positive
+        is Diff -> left.positive && right.byLabels
+        is Seq -> left.positive && right.positive
+        is Plus -> rel.positive
+        is Inverse -> rel.positive
+        else -> true
+      }
+
+  /** Decided by the labels of the two events (kind, mode and location). */
+  private val byLabels: Boolean
+    get() =
+      when (this) {
+        Loc,
+        is Cross -> true
+        is Union -> disjuncts.all { it.byLabels }
+        is Inter -> left.byLabels && right.byLabels
+        is Diff -> left.byLabels && right.byLabels
+        else -> false
+      }
+
   /** Static and within the program order (so its pairs are between units of one thread). */
   val poBounded: Boolean
     get() =
@@ -279,8 +310,8 @@ internal interface CatAccelerator {
 /**
  * A memory model: CAT axioms over the program's events. [declaredWindow] is the window under which
  * the author declares graph k-induction sound, for a model whose soundness is not derived from its
- * shape ([PpoFragment.window]); [lockedRmw] makes each read-modify-write a full fence event, as a
- * locked instruction is, and [failedCasReads] makes a failed compare-exchange only read.
+ * definition ([window]); [lockedRmw] makes each read-modify-write a full fence event, as a locked
+ * instruction is, and [failedCasReads] makes a failed compare-exchange only read.
  */
 internal class CatModel(
   val name: String,
@@ -298,6 +329,20 @@ internal class CatModel(
    * event graph has it: the model forbids each such execution ([CatExecution.ownReads]).
    */
   val readsLastOwnWrite: Boolean by lazy { CatExecution.ownReads().none { it.allowedBy(this) } }
+
+  /**
+   * Every axiom is in positive CAT ([CatRel.positive]), so consistency carries over to the
+   * well-formed sub-graphs of a consistent graph, which the own-state window needs.
+   */
+  val downwardClosed: Boolean by lazy { axioms.all { it.rel.positive } }
+
+  /**
+   * The window of graph k-induction ([OcWindow]), or null if it may be unsound: the one of the
+   * model's shape ([PpoFragment.window]), the declared one, or the own-state window.
+   */
+  val window: WindowState? by lazy {
+    fragment?.window ?: declaredWindow ?: WindowState.OWN_STATE.takeIf { downwardClosed }
+  }
 
   override fun toString() = name
 }

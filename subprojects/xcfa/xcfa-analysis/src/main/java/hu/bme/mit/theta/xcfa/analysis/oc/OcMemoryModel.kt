@@ -72,11 +72,8 @@ internal class OcMemoryModel(val cat: CatModel) {
   /** Whether a consistent execution is sequentially consistent, so it gives a trace. */
   val traces: Boolean = native && isSc
 
-  /**
-   * The state of the window of graph k-induction ([OcWindow]), or null if it is unsound: derived
-   * from the shape of the model, or as declared by its author.
-   */
-  val window: WindowState? = fragment?.window ?: cat.declaredWindow
+  /** The state of the window of graph k-induction ([CatModel.window]), or null if it is unsound. */
+  val window: WindowState? = cat.window
 
   fun supportsProperty(property: ErrorDetection, decisionProcedure: OcDecisionProcedureType) =
     if (native) decisionProcedure.supportsProperty(property, isSc) else property == ERROR_LOCATION
@@ -94,7 +91,8 @@ internal class OcMemoryModel(val cat: CatModel) {
 
   /**
    * The consistency checker of a query on the event graph of [program]; the events of the threads
-   * [isolated] are the unordered foreign writes of [WindowState.OWN_STATE].
+   * [isolated] are the unordered foreign writes of [WindowState.OWN_STATE], which the native
+   * checkers cannot leave unordered.
    */
   fun checker(
     decisionProcedure: OcDecisionProcedureType,
@@ -106,10 +104,7 @@ internal class OcMemoryModel(val cat: CatModel) {
       throw UnsupportedOperationException("Memory model $cat does not imply read-write coherence.")
     return when {
       accelerator != null -> accelerator.checker(solverFactory, program, isolated)
-      native -> {
-        check(isolated.isEmpty()) { "Isolated threads under $cat." }
-        decisionProcedure.checker(solverFactory, isSc)
-      }
+      native && isolated.isEmpty() -> decisionProcedure.checker(solverFactory, isSc)
       else -> CatOcChecker(solverFactory, cat, c11Modes(program), isolated)
     }
   }

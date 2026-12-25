@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 
-/** Indices of the foreign writes of the RC11 window, above those of the event graph. */
+/** Indices of the foreign writes of the own-state window, above those of the event graph. */
 private const val FOREIGN_INDEX = 1_000_000
 
 /**
@@ -68,16 +68,17 @@ private const val FOREIGN_INDEX = 1_000_000
  *   graph would fold into the constraints of a read becomes a branch to a sink.
  * - If write-to-read order is relaxed (TSO, [WindowState.PENDING]), each thread first runs a
  *   pending phase: code run before `τ` whose writes take effect after it (its store buffer), its
- *   reads returning arbitrary values. Relaxing anything else is unsound ([PpoFragment.window]).
- * - Under RC11 ([WindowState.OWN_STATE]) a read need not read the last write before `τ`: each
- *   thread first writes its own state, read only by itself ([OcWindow.isOwnState]), and a read of
- *   another thread's write before `τ` reads an unordered write of an arbitrary value
- *   ([withForeignWrites]). The cut must fall between atomic units ([writeBeforeRead]).
+ *   reads returning arbitrary values ([PpoFragment.window]).
+ * - Under any other model in positive CAT, such as RC11 ([WindowState.OWN_STATE]), a read need not
+ *   read the last write before `τ` ([CatModel.downwardClosed]): each thread first writes its own
+ *   state, read only by itself ([OcWindow.isOwnState]), and a read of another thread's write before
+ *   `τ` reads an unordered write of an arbitrary value ([withForeignWrites]). The cut must fall
+ *   between atomic units ([writeBeforeRead]).
  *
  * Spin reduction ([XcfaOcSpinConstraints]): a thread spins between two entries of the same cut if
  * it writes nothing in between and its live locals are equal at both. Dropping that iteration keeps
- * a consistent graph of the same violation (for SC, the ppo models and RC11), so the query excludes
- * such pairs.
+ * a consistent graph of the same violation (for SC, the ppo models and positive CAT), so the query
+ * excludes such pairs.
  */
 internal class OcGraphKInduction(
   xcfa: XCFA,
@@ -214,8 +215,8 @@ internal class OcGraphKInduction(
   }
 
   /**
-   * An atomic unit that writes before it reads, if any: the RC11 window cuts between units, and a
-   * `po ∪ rf` path leaving such a unit and entering it again closes a cycle.
+   * An atomic unit that writes before it reads, if any: the own-state window cuts between units,
+   * and so starts no thread between such a write and read.
    */
   private fun writeBeforeRead(eg: XcfaToEventGraph.EventGraph): String? {
     val units = eg.events.values.flatMap { it.values.flatten() }.groupBy { it.clkId }
@@ -236,7 +237,7 @@ internal class OcGraphKInduction(
   }
 
   /**
-   * The RC11 window graph with an arbitrary write for each read that may read a foreign write
+   * The own-state window graph with an arbitrary write for each read that may read a foreign write
    * before `τ`, read only by that read, in a thread of its own (returned too).
    */
   private fun withForeignWrites(
