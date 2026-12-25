@@ -51,7 +51,6 @@ import hu.bme.mit.theta.core.type.rattype.RatToIntExpr
 import hu.bme.mit.theta.core.utils.BvUtils
 import hu.bme.mit.theta.core.utils.FpUtils
 import hu.bme.mit.theta.frontend.ParseContext
-import hu.bme.mit.theta.frontend.UnsupportedFrontendElementException
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType.CComplexTypeVisitor
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray
@@ -366,7 +365,8 @@ fun Expr<*>.toC(parseContext: ParseContext) =
     else -> TODO("Not yet supported: $this")
   }
 
-fun Dereference<*, *, *>.toC(parseContext: ParseContext): String = "$array[$offset]"
+fun Dereference<*, *, *>.toC(parseContext: ParseContext): String =
+  "${array.toC(parseContext)}[${offset.toC(parseContext)}]"
 
 fun ArrayWriteExpr<*, *>.toC(parseContext: ParseContext): String =
   "array_write(${this.array.toC(parseContext)}, ${this.index.toC(parseContext)}, ${this.elem.toC(parseContext)})"
@@ -482,8 +482,8 @@ fun UnaryExpr<*, *>.toC(parseContext: ParseContext): String =
       val fp = this.op.toC(parseContext)
       "($fp < 0.0f ? (- $fp) : $fp)"
     }
-    is FpNegExpr -> "(- ${this.op})"
-    is FpToFpExpr -> "(${this.op})"
+    is FpNegExpr -> "(- ${this.op.toC(parseContext)})"
+    is FpToFpExpr -> "(${this.op.toC(parseContext)})"
     is IntToBvExpr,
     is BvNegExpr,
     is BvNotExpr,
@@ -530,21 +530,17 @@ fun BinaryExpr<*, *>.toC(parseContext: ParseContext): String =
       "($lhs < $rhs ? $lhs : $rhs)"
     }
     this is ModExpr<*> -> {
-      if (this is IntModExpr && this.isDomainBound(parseContext)) {
-        leftOp.toC(parseContext)
-      } else {
-        // Emulate SMT-LIB semantics: always positive
-        //  5 mod  3 = 2
-        //  5 mod -3 = 2
-        // -5 mod  3 = 1
-        // -5 mod -3 = 1
-        val lhs = leftOp.toC(parseContext)
-        val rhs = rightOp.toC(parseContext)
-        (rightOp as? IntLitExpr)?.run {
-          if (value < BigInteger.ZERO) "( ($lhs % $rhs - $rhs) % $rhs )"
-          else "( ($lhs % $rhs + $rhs) % $rhs )"
-        } ?: "( ($lhs % $rhs + ($rhs < 0 ? - $rhs : $rhs)) % $rhs )"
-      }
+      // Emulate SMT-LIB semantics: always positive
+      //  5 mod  3 = 2
+      //  5 mod -3 = 2
+      // -5 mod  3 = 1
+      // -5 mod -3 = 1
+      val lhs = leftOp.toC(parseContext)
+      val rhs = rightOp.toC(parseContext)
+      (rightOp as? IntLitExpr)?.run {
+        if (value < BigInteger.ZERO) "( ($lhs % $rhs - $rhs) % $rhs )"
+        else "( ($lhs % $rhs + $rhs) % $rhs )"
+      } ?: "( ($lhs % $rhs + ($rhs < 0 ? - $rhs : $rhs)) % $rhs )"
     }
     this is RemExpr<*> -> {
       // Emulate SMT-LIB semantics:
@@ -570,7 +566,7 @@ fun MultiaryExpr<*, *>.toC(parseContext: ParseContext): String {
     is AndExpr -> join("&&")
     is OrExpr -> join("||")
     is BvAddExpr -> join("+")
-    is BvAndExpr -> join("&&")
+    is BvAndExpr -> join("&")
     is BvMulExpr -> join("*")
     is BvOrExpr -> join("|")
     is BvXorExpr -> join("^")
@@ -609,24 +605,6 @@ fun Expr<*>.arrayCOperator() =
   }
 
 fun String.toC() = this.replace(Regex("[^A-Za-z_0-9$]"), "_")
-
-private fun IntModExpr.isDomainBound(parseContext: ParseContext): Boolean {
-  val m = rightOp as? IntLitExpr ?: return false
-
-  val type =
-    try {
-      CComplexType.getType(leftOp, parseContext)
-    } catch (e: UnsupportedFrontendElementException) {
-      return false
-    }
-
-  val width = parseContext.architecture.getBitWidth(type.typeName)
-  val minValue = BigInteger.TWO.pow(width - 1).negate()
-  val maxValue = BigInteger.TWO.pow(width)
-
-  return if (type.origin?.isSigned == true) m.value == minValue || m.value == maxValue
-  else m.value == maxValue
-}
 
 /**
  * Prints a Theta expression as a C expression with the same value, or null if it cannot do so
