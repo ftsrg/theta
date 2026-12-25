@@ -61,6 +61,9 @@ import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessPredPrecSerializer
 import hu.bme.mit.theta.xcfa.model.XCFA
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import kotlin.reflect.KProperty
 import org.antlr.v4.runtime.CharStreams
 import org.antlr.v4.runtime.CommonTokenStream
@@ -149,11 +152,15 @@ object PrecReuse {
     config.outputConfig.precOutputConfig.format.forEach { format ->
       val outputFileName = "prec.${format.extension}"
       val outputFile = File(outputFolder, outputFileName)
-      outputFile.writeText(
+      // Written in two steps, so that a killed verifier leaves no incomplete precision behind
+      val temporaryFile = File(outputFolder, "$outputFileName.tmp").toPath()
+      Files.writeString(
+        temporaryFile,
         (PrecCache.get()?.unwrap() ?: emptyPrec).let {
           serializer(format).serialize(it, config, parseContext, logger)
-        }
+        },
       )
+      Files.move(temporaryFile, outputFile.toPath(), REPLACE_EXISTING, ATOMIC_MOVE)
     }
   }
 
