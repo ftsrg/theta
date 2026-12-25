@@ -181,6 +181,18 @@ XcfaConfig            "1" *-[#595959,plain]d-> "outputConfig\n1" OutputConfig
 
 ![](config_diagram.svg)
 
+## Precision reuse
+
+CEGAR writes its precision to `prec.txt` and `prec.yml` in the output directory (`--prec-serialization-mode LAST` or `CONTINUOUS`), and `--initprec REUSE --prec-file <file>` starts from either file. Imported predicates are often nonlinear, and `--abstraction-solver Z3:new` can decide more of them than `Z3`.
+
+- `prec.txt` is for Theta only: SMT-LIB terms (or names, for `EXPL`) over the variables of the XCFA.
+- `prec.yml` is for the exchange with other tools: C expressions over the variables of the program, each with the scope where it can be evaluated.
+
+Parts of a precision that have no exact C expression are not exported to `prec.yml`. For predicates, a warning names each of them. They are:
+
+- predicates over heap objects, struct members, floating-point values, or temporaries such as return values (`call_f_ret1`),
+- the variables `__a_N`, `__o_N`, and `__idx_N` of an explicit precision, which record the accesses of dereferences and are not memory locations of the program. The memory cells themselves are never part of an explicit precision.
+
 ## Further reading
 
 * [Non-termination Witnesses and Their Validation](https://doi.org/10.1109/ASE63991.2025.00164) (ASE 2025) — the non-termination witness format produced and validated by this tool.
