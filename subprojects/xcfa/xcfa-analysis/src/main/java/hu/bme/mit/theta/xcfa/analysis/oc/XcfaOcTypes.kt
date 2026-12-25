@@ -42,13 +42,14 @@ import org.sosy_lab.java_smt.SolverContextFactory.Solvers.Z3
 
 @Suppress("unused")
 enum class OcDecisionProcedureType(
-  internal val checker: (SolverFactory, OcPpoModel) -> OcChecker<E>,
-  internal val supportsProperty: (ErrorDetection, OcPpoModel) -> Boolean,
+  /** The checker of a preserved program order; SC if the flag is set. */
+  internal val checker: (SolverFactory, Boolean) -> OcChecker<E>,
+  internal val supportsProperty: (ErrorDetection, Boolean) -> Boolean,
 ) {
 
   IDL(
-    { solver, ppoModel -> IDLOcChecker(solver, ppoModel.isSc) },
-    { property, ppoModel -> property == ERROR_LOCATION || (property == DATA_RACE && ppoModel.isSc) },
+    { solver, isSc -> IDLOcChecker(solver, isSc) },
+    { property, isSc -> property == ERROR_LOCATION || (property == DATA_RACE && isSc) },
   ),
   BASIC({ solver, _ -> BasicOcChecker(solver) }, { property, _ -> property == ERROR_LOCATION }),
   // The propagator API is implemented by JavaSMT; the CLI requires `Z3:new` for this procedure.

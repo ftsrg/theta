@@ -121,8 +121,6 @@ class XcfaOcChecker(
 
   private val model = memoryModel.model
 
-  private val ppoModel = model.ppoModel
-
   private val c11Inexact = C11AccessMode.inexact(xcfa)
 
   // cuts made before this checker (e.g. by the frontend) have no exit locations to query
@@ -327,7 +325,7 @@ class XcfaOcChecker(
             xcfa,
             parseContext,
             property.verifiedProperty,
-            ppoModel.prunable,
+            model.prunable,
             // the Z3 propagator crashes if its first check is an exit query under a solver scope
             decisionProcedure != OcDecisionProcedureType.PROPAGATOR,
             model.eventGraphOptions,
@@ -338,7 +336,7 @@ class XcfaOcChecker(
           " ${eg.rfs.values.sumOf { it.size }} read-from candidates," +
           " ${eg.violations.size} violations"
       )
-      ppoModel.filter(eg.events, eg.pos, eg.wss).let {
+      model.filter(eg.events, eg.pos, eg.wss, c11Modes(xcfa)).let {
         ppos = it.ppo
         wss = it.wss
         orderInexact = it.inexact

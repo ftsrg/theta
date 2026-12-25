@@ -68,7 +68,7 @@ private const val FOREIGN_INDEX = 1_000_000
  *   graph would fold into the constraints of a read becomes a branch to a sink.
  * - If write-to-read order is relaxed (TSO, [WindowState.PENDING]), each thread first runs a
  *   pending phase: code run before `τ` whose writes take effect after it (its store buffer), its
- *   reads returning arbitrary values. Relaxing anything else is unsound ([OcPpoModel.inductive]).
+ *   reads returning arbitrary values. Relaxing anything else is unsound ([PpoFragment.window]).
  * - Under RC11 ([WindowState.OWN_STATE]) a read need not read the last write before `τ`: each
  *   thread first writes its own state, read only by itself ([OcWindow.isOwnState]), and a read of
  *   another thread's write before `τ` reads an unordered write of an arbitrary value
@@ -160,7 +160,7 @@ internal class OcGraphKInduction(
         "${eg.events.values.sumOf { m -> m.values.sumOf { it.size } }} events, " +
         "${window.stateWrites} state writes, ${entries.size} entry points"
     )
-    val (ppos, wss) = model.ppoModel.filter(eg.events, eg.pos, eg.wss)
+    val (ppos, wss) = model.filter(eg.events, eg.pos, eg.wss, c11Modes(window.window))
     val checker = newChecker(window.window, isolated)
     val interrupted = AtomicBoolean(false)
     try {

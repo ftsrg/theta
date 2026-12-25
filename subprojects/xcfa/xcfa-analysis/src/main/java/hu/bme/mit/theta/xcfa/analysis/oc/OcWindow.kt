@@ -126,6 +126,9 @@ internal class OcWindow(
   fun entryOf(loc: XcfaLocation, pid: Int): Entry? =
     loc.name.takeIf { it.endsWith("_$pid") }?.let { entries[it.removeSuffix("_$pid")] }
 
+  /** The arbitrary values of the reads of the pending phases: never assigned, dead after it. */
+  val pendingValues = mutableSetOf<VarDecl<*>>()
+
   /** Number of writes the state at `τ` consists of. */
   var stateWrites = 0
     private set
@@ -508,7 +511,10 @@ internal class OcWindow(
     @Suppress("UNCHECKED_CAST")
     private fun <T : Type> arbitrary(type: T): Expr<T> =
       Decls.Var("__theta_win_pending_${instance.id}_${pendingReads++}", type)
-        .also { builder.addVar(it) }
+        .also {
+          builder.addVar(it)
+          pendingValues.add(it)
+        }
         .ref as Expr<T>
 
     /**

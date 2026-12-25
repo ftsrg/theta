@@ -140,7 +140,7 @@ internal class XcfaOcSpinConstraints(
                 val locals = builder.getVars() + builder.getParams().map { it.first }
                 strongLiveVars(builder).entries.associate { (l, live) -> l.name to locals - live }
               }
-            byName[entry.loc.name]
+            byName[entry.loc.name]?.plus(window.pendingValues)
           }
       }
     }

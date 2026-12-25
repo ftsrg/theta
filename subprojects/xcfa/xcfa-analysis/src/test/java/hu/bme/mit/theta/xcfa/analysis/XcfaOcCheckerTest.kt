@@ -277,8 +277,8 @@ class XcfaOcCheckerTest {
   }
 
   /**
-   * Under hardware models, C11 orders keep stores before later loads; unknown orders and accesses
-   * reordered while they may alias fail.
+   * Under hardware models, C11 orders keep stores before later loads; unknown orders fail, and so
+   * do accesses the native checkers reorder while they may alias (WR).
    */
   @ParameterizedTest
   @CsvSource(
@@ -292,8 +292,10 @@ class XcfaOcCheckerTest {
     "/51sb_dynamic_order.c,PSO,UNKNOWN",
     "/51sb_dynamic_order.c,SC,SAFE",
     "/52sb_struct_unsafe.c,TSO,UNSAFE",
-    "/52sb_heap.c,TSO,UNKNOWN",
-    "/52sb_heap.c,PSO,UNKNOWN",
+    "/52sb_struct_unsafe.c,WSC,UNSAFE",
+    "/52sb_heap.c,TSO,UNSAFE",
+    "/52sb_heap.c,PSO,UNSAFE",
+    "/52sb_heap.c,WR,UNKNOWN",
     "/52sb_heap.c,SC,SAFE",
   )
   fun testStoreBuffering(

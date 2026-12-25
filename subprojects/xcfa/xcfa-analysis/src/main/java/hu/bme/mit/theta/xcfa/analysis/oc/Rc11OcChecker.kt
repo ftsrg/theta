@@ -44,8 +44,6 @@ import hu.bme.mit.theta.solver.AssumingSolver
 import hu.bme.mit.theta.solver.Solver
 import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverStatus
-import hu.bme.mit.theta.xcfa.ErrorDetection
-import hu.bme.mit.theta.xcfa.ErrorDetection.ERROR_LOCATION
 import hu.bme.mit.theta.xcfa.model.StmtLabel
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.utils.collectVarsWithAccessType
@@ -53,15 +51,10 @@ import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import hu.bme.mit.theta.xcfa.utils.isRead
 
 /**
- * RC11, decided by [Rc11OcChecker] over SC program order. RC11 is a CAT model, but not one of the
- * fragment of [OcPpoModel]: its `hb` depends on `rf`, and it has several axioms.
+ * [Rc11OcChecker], declared equivalent to the generic encoding of [OcCatModels.RC11] (which needs
+ * the transitive closure of `hb` explicitly), and graph k-induction declared sound under it.
  */
-internal object Rc11MemoryModel : OcMemoryModel {
-
-  override val ppoModel = OcPpoModel.SC
-
-  override val eventGraphOptions =
-    EventGraphOptions(c11Fences = true, conditionalWrites = true, atomicCells = true)
+internal object Rc11Accelerator : CatAccelerator {
 
   // the snapshot read of a spin loop write can close a po ∪ rf cycle
   override val spinLoopEffects = false
@@ -69,42 +62,15 @@ internal object Rc11MemoryModel : OcMemoryModel {
   // the operations of one edge are atomic only per variable
   override val rwLockWord = true
 
-  override val autoConflicts = false
+  override val prunable = true
 
-  override val traces = false
+  override fun checker(solverFactory: SolverFactory, program: XCFA, isolated: Set<Int>) =
+    Rc11OcChecker(solverFactory, c11Modes(program), isolated)
 
-  override val window = WindowState.OWN_STATE
-
-  override fun supportsProperty(
-    property: ErrorDetection,
-    decisionProcedure: OcDecisionProcedureType,
-  ) = property == ERROR_LOCATION
-
-  override fun checker(
-    decisionProcedure: OcDecisionProcedureType,
-    solverFactory: SolverFactory,
-    program: XCFA,
-    isolated: Set<Int>,
-  ) = Rc11OcChecker(solverFactory, rc11Access(program), isolated)
-
-  override fun inexact(events: Collection<E>, program: XCFA, tags: String?, order: String?) =
-    rc11Inexact(events, tags, rc11Access(program))
+  override fun inexact(events: Collection<E>, program: XCFA, tags: String?) =
+    rc11Inexact(events, tags, c11Modes(program))
 }
 
-/** The synchronization an event takes part in under RC11. */
-internal data class Rc11Access(
-  val acquire: Boolean,
-  val release: Boolean,
-  val sc: Boolean = false,
-) {
-  companion object {
-    val RLX = Rc11Access(acquire = false, release = false)
-    val ACQ_REL = Rc11Access(acquire = true, release = true)
-    val SC = Rc11Access(acquire = true, release = true, sc = true)
-  }
-}
-
-/** Thread done flags (read by joins) and the start and done flags of [OcWindow]. */
 private val SYNC_FLAGS = listOf("__theta_oc_thread_done_", "__theta_win_start", "__theta_win_done_")
 
 /**
@@ -112,21 +78,21 @@ private val SYNC_FLAGS = listOf("__theta_oc_thread_done_", "__theta_win_start", 
  * orders, thread and mutex flags are release-acquire, other `_Atomic` accesses `seq_cst`, the rest
  * relaxed (non-atomic accesses do not race in a program without undefined behaviour).
  */
-internal fun rc11Access(xcfa: XCFA): (E) -> Rc11Access {
+/** The C11 synchronization of the events of [xcfa]. */
+internal fun c11Modes(xcfa: XCFA): (E) -> C11Mode {
   val atomics = xcfa.globalVars.filter { it.atomic }.map { it.wrappedVar }.toSet()
   return { e ->
     val v = e.const.varDecl
     val tags = c11Tags(e)
     val fence = e.c11Fence
     when {
-      fence != null -> Rc11Access(fence.acquire, fence.release, fence.sc)
+      fence != null -> C11Mode(fence.acquire, fence.release, fence.sc)
       tags.isNotEmpty() ->
-        Rc11Access(tags.all { it.acquire }, tags.all { it.release }, tags.all { it.sc })
-      e.pid == 0 && e.edge.source.initial -> Rc11Access.RLX
-      SYNC_FLAGS.any { v.name.startsWith(it) } || v.name.startsWith(MUTEX_FLAG) ->
-        Rc11Access.ACQ_REL
-      v in atomics -> Rc11Access.SC
-      else -> Rc11Access.RLX
+        C11Mode(tags.all { it.acquire }, tags.all { it.release }, tags.all { it.sc })
+      e.pid == 0 && e.edge.source.initial -> C11Mode.RLX
+      SYNC_FLAGS.any { v.name.startsWith(it) } || v.name.startsWith(MUTEX_FLAG) -> C11Mode.ACQ_REL
+      v in atomics -> C11Mode.SC
+      else -> C11Mode.RLX
     }
   }
 }
@@ -135,7 +101,7 @@ internal fun rc11Access(xcfa: XCFA): (E) -> Rc11Access {
  * Why a graph the encoding accepts may be inconsistent under RC11 (inexact builtin [tags], atomic
  * data in memory, [unblockedRmw], atomic units over several shared locations), or null if exact.
  */
-internal fun rc11Inexact(events: Collection<E>, tags: String?, access: (E) -> Rc11Access): String? {
+internal fun rc11Inexact(events: Collection<E>, tags: String?, access: (E) -> C11Mode): String? {
   tags?.let {
     return it
   }
@@ -177,7 +143,7 @@ internal fun rc11Inexact(events: Collection<E>, tags: String?, access: (E) -> Rc
  * Whether [r] reads an `_Atomic` variable outside an atomic block, so a write of it in the same
  * edge is not atomic with it (`x = x + 1`).
  */
-private fun unblockedRmw(r: E, access: (E) -> Rc11Access): Boolean =
+private fun unblockedRmw(r: E, access: (E) -> C11Mode): Boolean =
   r.type == READ && !r.inAtomicBlock && access(r).sc
 
 /** Whether the edge of [e] reads [v] other than into the snapshot of a spin loop write. */
@@ -200,7 +166,7 @@ private const val MUTEX_FLAG = "__theta_mutex_flag_"
  */
 internal class Rc11OcChecker(
   solverFactory: SolverFactory,
-  private val access: (E) -> Rc11Access,
+  private val access: (E) -> C11Mode,
   /** Threads of unordered relaxed writes: nothing happens before or after them. */
   private val isolated: Set<Int> = setOf(),
 ) : OcChecker<E>() {
