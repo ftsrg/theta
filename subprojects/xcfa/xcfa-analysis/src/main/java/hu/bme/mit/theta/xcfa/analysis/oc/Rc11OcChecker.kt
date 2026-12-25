@@ -59,9 +59,6 @@ internal object Rc11Accelerator : CatAccelerator {
   // the snapshot read of a spin loop write can close a po ∪ rf cycle
   override val spinLoopEffects = false
 
-  // the operations of one edge are atomic only per variable
-  override val rwLockWord = true
-
   override val prunable = true
 
   override fun checker(solverFactory: SolverFactory, program: XCFA, isolated: Set<Int>) =
@@ -99,7 +96,7 @@ internal fun c11Modes(xcfa: XCFA): (E) -> C11Mode {
 
 /**
  * Why a graph the encoding accepts may be inconsistent under RC11 (inexact builtin [tags], atomic
- * data in memory, [unblockedRmw], atomic units over several shared locations), or null if exact.
+ * data in memory, [unblockedRmw]), or null if exact.
  */
 internal fun rc11Inexact(events: Collection<E>, tags: String?, access: (E) -> C11Mode): String? {
   tags?.let {
@@ -111,29 +108,12 @@ internal fun rc11Inexact(events: Collection<E>, tags: String?, access: (E) -> C1
       return "atomic memory access ${it.const}"
     }
   val units = events.groupBy { it.clkId }
-  events
+  return events
     .firstOrNull { r ->
       unblockedRmw(r, access) &&
         units.getValue(r.clkId).any { it.type == WRITE && it.const.varDecl == r.const.varDecl }
     }
-    ?.let {
-      return "read and write of ${it.const.varDecl.name} outside an atomic block"
-    }
-  // atomicity is per location: a unit that must be atomic over two shared locations is weakened
-  val program =
-    events.filter { !(it.pid == 0 && it.edge.source.initial) && it.const.varDecl != C11_FENCE }
-  val shared =
-    program
-      .groupBy { it.const.varDecl }
-      .filterValues { es -> es.map { it.pid }.toSet().size > 1 }
-      .keys
-  return program
-    .filter { it.const.varDecl in shared && it.atomicAcrossLocations }
-    .groupBy { it.clkId }
-    .values
-    .map { es -> es.map { it.const.varDecl.name }.toSortedSet() }
-    .firstOrNull { it.size > 1 }
-    ?.let { "atomic unit over ${it.joinToString()}" }
+    ?.let { "read and write of ${it.const.varDecl.name} outside an atomic block" }
 }
 
 /**
@@ -164,8 +144,10 @@ internal val E.atomicAcrossLocations: Boolean
 /**
  * Consistency of an event graph under RC11 (Lahav, Vafeiadis, Kang, Hur, Dreyer: "Repairing
  * Sequential Consistency in C/C++11", PLDI 2017): acyclic `po ∪ rf`, coherence, atomicity of the
- * units' read-modify-writes, and acyclic `psc`. The SMT encoding over integer clocks, with `hb` as
- * a vector clock per event and thread, is our own.
+ * units' read-modify-writes, strong isolation of the units atomic over several locations (Chong,
+ * Sorensen, Wickerson: "The Semantics of Transactions and Weak Memory in x86, Power, ARM, and C++",
+ * PLDI 2018), and acyclic `psc`. The SMT encoding over integer clocks, with `hb` as a vector clock
+ * per event and thread, is our own.
  */
 internal class Rc11OcChecker(
   solverFactory: SolverFactory,
@@ -392,6 +374,7 @@ internal class Rc11OcChecker(
 
     // ---- coherence, atomicity, and the co and fr part of psc, per location
     val dOf = HashMap<VarDecl<*>, (E) -> Expr<IntType>>()
+    val dAt = HashMap<VarDecl<*>, (E) -> Expr<IntType>>()
     for ((v, byPid) in events) {
       if (v == C11_FENCE) continue
       val evs = byPid.values.flatten()
@@ -402,6 +385,7 @@ internal class Rc11OcChecker(
       val d = HashMap<E, ConstDecl<IntType>>()
       fun d(e: E) = d.getOrPut(e) { clock("d_${d.size}") }.ref
       if (evs.none { it.array != null }) dOf[v] = ::d
+      dAt[v] = ::d
 
       // hb|x
       for (a in evs) for (b in evs) {
@@ -450,6 +434,32 @@ internal class Rc11OcChecker(
             )
           }
         }
+      }
+    }
+
+    // ---- strong isolation: rf ∪ co ∪ fr is acyclic with each unit atomic over several locations
+    // as one node; between accesses of a cell, not both reads, it is d (or po without d)
+    val blocks =
+      all
+        .filter {
+          !(it.pid == 0 && it.edge.source.initial) &&
+            it.const.varDecl != C11_FENCE &&
+            it.atomicAcrossLocations
+        }
+        .groupBy { it.clkId }
+        .filterValues { es -> es.map { it.const.varDecl }.toSet().size > 1 }
+    val node = HashMap<E, Any>()
+    blocks.forEach { (id, es) -> es.forEach { node[it] = id } }
+    val iso = HashMap<Any, ConstDecl<IntType>>()
+    fun iso(e: E) = iso.getOrPut(node[e] ?: e) { clock("i_${iso.size}") }.ref
+    for (v in blocks.values.flatten().map { it.const.varDecl }.toSet()) {
+      val evs = events.getValue(v).values.flatten()
+      val d = dAt[v]
+      for (a in evs) for (b in evs) {
+        if (a == b || a.type == READ && b.type == READ || !a.potentialSameMemory(b)) continue
+        if ((node[a] ?: a) == (node[b] ?: b)) continue
+        val order = if (d != null) Lt(d(a), d(b)) else if (idx(a) < idx(b)) null else continue
+        add(listOf(a.guardOrNull(), b.guardOrNull(), sameCell(a, b), order), Lt(iso(a), iso(b)))
       }
     }
 

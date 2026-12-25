@@ -108,7 +108,7 @@ internal class OcGraphKInduction(
         listOf(
           ReferenceElimination(parseContext),
           AssumeFalseRemovalPass(property),
-          MutexToVarPass(rwLockWord = model.rwLockWord),
+          MutexToVarPass(),
         )
       )
     )

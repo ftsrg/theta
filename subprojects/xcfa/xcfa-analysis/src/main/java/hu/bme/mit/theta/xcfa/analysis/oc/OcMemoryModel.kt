@@ -63,9 +63,6 @@ internal class OcMemoryModel(val cat: CatModel) {
   /** Whether a spin loop may be summarised by its effect (`SpinLoopEffectPass`). */
   val spinLoopEffects: Boolean = accelerator?.spinLoopEffects ?: (fragment != null)
 
-  /** Whether a read-write lock is one lock word (`MutexToVarPass`). */
-  val rwLockWord: Boolean = accelerator?.rwLockWord ?: false
-
   /** Whether the auto conflicts, which assume an acyclic `ppo ∪ rf ∪ co ∪ fr`, are sound. */
   val autoConflicts: Boolean = native
 

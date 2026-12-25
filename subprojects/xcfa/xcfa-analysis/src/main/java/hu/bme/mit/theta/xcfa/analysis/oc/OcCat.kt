@@ -293,9 +293,6 @@ internal sealed class CatAxiom {
  * encoding of the model's axioms; it may weaken the model only where its [inexact] says so.
  */
 internal interface CatAccelerator {
-  /** Whether the read-write locks of the program are one lock word (`MutexToVarPass`). */
-  val rwLockWord: Boolean
-
   /** Whether a spin loop may be summarised by its effect (`SpinLoopEffectPass`). */
   val spinLoopEffects: Boolean
 

@@ -293,7 +293,7 @@ class XcfaOcChecker(
             // addresses
             ReferenceElimination(parseContext),
             AssumeFalseRemovalPass(property),
-            MutexToVarPass(rwLockWord = model.rwLockWord),
+            MutexToVarPass(),
           )
         )
       )
