@@ -28,6 +28,8 @@ import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.frontend.SourcePosition
+import hu.bme.mit.theta.frontend.VariableScope
 import hu.bme.mit.theta.xcfa.ExactCPrinter
 import hu.bme.mit.theta.xcfa.cli.params.CFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
@@ -51,7 +53,7 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
     logger: Logger,
   ): String {
     val precVars = prec.usedVars.filterNot { it.isInternal(parseContext) }
-    val varScopes = precVars.withScope(parseContext)
+    val varScopes = precVars.withScope(config, parseContext)
     val printer = ExactCPrinter(precVars.associateWith { it.cName(parseContext) }, parseContext)
     val scopedPreds = LinkedHashMap<PrecisionScope, LinkedHashSet<String>>()
 
@@ -149,7 +151,7 @@ class WitnessExplPrecSerializer : ExplPrecSerializer {
       (prec as ExplPrec)
         .vars
         .filterNot { it.isInternal(parseContext) }
-        .withScope(parseContext)
+        .withScope(config, parseContext)
         .groupByValue()
 
     val contents =
@@ -216,29 +218,31 @@ class WitnessExplPrecSerializer : ExplPrecSerializer {
   }
 }
 
-private fun Collection<VarDecl<*>>.withScope(parseContext: ParseContext) =
+private fun Collection<VarDecl<*>>.withScope(config: XcfaConfig<*, *>, parseContext: ParseContext) =
   this.associateWith {
-    val scopes = it.name.split("::")
-    when (scopes.size) {
-      1 -> PrecisionScope(PrecisionScopeType.GLOBAL)
-      2 -> PrecisionScope(PrecisionScopeType.FUNCTION, functionName = scopes.first())
-      else -> {
-        val functionName = scopes.first()
-        val line =
-          parseContext.metadata.getMetadataValue(it.name, "locationLine").getOrNull() as? Int
-            ?: return@associateWith PrecisionScope(
-              PrecisionScopeType.FUNCTION,
-              functionName = functionName,
-            )
-        val column =
-          parseContext.metadata.getMetadataValue(it.name, "locationColumn").getOrNull() as? Int
+    val functionName = it.name.substringBefore("::", "")
+    val scope = it.scope(parseContext)
+    when {
+      functionName.isEmpty() -> PrecisionScope(PrecisionScopeType.GLOBAL)
+      scope == null -> // a parameter
+      PrecisionScope(PrecisionScopeType.FUNCTION, functionName = functionName)
+      else ->
         PrecisionScope(
-          PrecisionScopeType.LOCATION,
-          location = Location(line = line, column = column, function = functionName),
+          if (scope.loop) PrecisionScopeType.LOOP_LOCATION else PrecisionScopeType.LOCATION,
+          location =
+            Location(
+              fileName = config.inputConfig.input?.name,
+              line = scope.start.line,
+              column = scope.start.column + 1,
+              function = functionName,
+            ),
         )
-      }
     }
   }
+
+/** The scope of a local variable, or null for parameters and global variables. */
+private fun VarDecl<*>.scope(parseContext: ParseContext): VariableScope? =
+  parseContext.metadata.getMetadataValue(this.name, "scope").getOrNull() as? VariableScope
 
 fun VarDecl<*>.isInternal(parseContext: ParseContext): Boolean =
   parseContext.metadata.getMetadataValue(this.name, "cName").isEmpty
@@ -255,40 +259,33 @@ private fun getMetadata(config: XcfaConfig<*, *>): Metadata =
       formatVersion = "2.2",
     )
 
+/** The variables that the names in an expression with the given [scope] refer to. */
 fun Iterable<VarDecl<*>>.filterInScope(
   scope: PrecisionScope,
   parseContext: ParseContext,
 ): List<VarDecl<*>> {
-  val preference: (VarDecl<*>, String) -> Int =
-    when (scope.type) {
-      PrecisionScopeType.GLOBAL -> { varDecl, simpleName ->
-          if (varDecl.name == simpleName) 1 else 0
-        }
-      PrecisionScopeType.FUNCTION -> { varDecl, _ ->
-          if (varDecl.name.contains("${scope.functionName}::")) 1 else 0
-        }
-      else -> { varDecl, _ ->
-          val line =
-            parseContext.metadata.getMetadataValue(varDecl.name, "locationLine").getOrNull() as? Int
-          val column =
-            parseContext.metadata.getMetadataValue(varDecl.name, "locationColumn").getOrNull()
-              as? Int
-          if (line != null && scope.location?.line == line)
-            if (column != null && scope.location?.column == column) 3 else 2
-          else if (varDecl.name.contains("${scope.functionName}::")) 1 else 0
-        }
-    }
+  val functionName = scope.functionName ?: scope.location?.function
+  val position = scope.location?.let { SourcePosition(it.line, (it.column ?: 1) - 1) }
 
-  val varsInScope =
-    fold(mutableMapOf<String, Pair<VarDecl<*>, Int>>()) { vars, it ->
-      val simpleName =
-        parseContext.metadata.getMetadataValue(it.name, "cName").getOrDefault(it.name) as String
-      val pref = preference(it, simpleName)
-      if (!vars.containsKey(simpleName) || pref > vars.getValue(simpleName).second)
-        vars[simpleName] = Pair(it, pref)
-      vars
+  // files may refer to variables that are not in scope, so these are only less preferred
+  fun preference(varDecl: VarDecl<*>): Int {
+    val range = varDecl.scope(parseContext)
+    return when {
+      "::" !in varDecl.name -> 2
+      !varDecl.name.startsWith("$functionName::") -> 0
+      position == null || range == null || position in range -> 3
+      else -> 1
     }
-  return varsInScope.map { it.value.first }
+  }
+
+  return groupBy { parseContext.metadata.getMetadataValue(it.name, "cName").getOrDefault(it.name) }
+    .values
+    .map { vars -> vars.maxWith(compareBy({ preference(it) }, { it.name.split("::").size })) }
+}
+
+private operator fun VariableScope.contains(position: SourcePosition): Boolean {
+  val order = compareBy(SourcePosition::line, SourcePosition::column)
+  return order.compare(start, position) <= 0 && order.compare(position, end) <= 0
 }
 
 private fun merge(
@@ -303,10 +300,13 @@ private fun merge(
       tighter.takeIf { wider.value.functionName == tighter.value.functionName }
     }
     else -> { // both are (LOOP_)LOCATION scope
-      if (wider.key.name.substringBeforeLast("::") != tighter.key.name.substringBeforeLast("::"))
-        return null
+      fun block(entry: Map.Entry<VarDecl<*>, PrecisionScope>) =
+        entry.key.name.substringBeforeLast("::") + "::"
 
-      listOf(wider, tighter).sortedBy { it.value.location }.last()
+      // the outer variable has to be in scope where the scope of the inner one starts
+      val (outer, inner) =
+        listOf(lhs, rhs).sortedWith(compareBy({ it.value.location }, { block(it).length }))
+      inner.takeIf { block(inner).startsWith(block(outer)) }
     }
   }
 }

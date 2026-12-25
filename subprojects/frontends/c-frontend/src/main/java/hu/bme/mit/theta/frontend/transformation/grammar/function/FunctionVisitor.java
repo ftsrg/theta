@@ -40,6 +40,7 @@ import hu.bme.mit.theta.core.type.inttype.IntLitExpr;
 import hu.bme.mit.theta.frontend.ParseContext;
 import hu.bme.mit.theta.frontend.SourcePosition;
 import hu.bme.mit.theta.frontend.UnsupportedFrontendElementException;
+import hu.bme.mit.theta.frontend.VariableScope;
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArithmeticType;
 import hu.bme.mit.theta.frontend.transformation.grammar.IncludeHandlingCBaseVisitor;
 import hu.bme.mit.theta.frontend.transformation.grammar.expression.ExpressionVisitor;
@@ -584,15 +585,30 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
             parseContext.getMetadata().create(varDecl.getRef(), "isFunctionPointer", true);
         }
         if (!currentStatementContext.isEmpty()) {
-            Token location = currentStatementContext.peek().get1().start;
             parseContext
                     .getMetadata()
-                    .create(varDecl.getName(), "locationLine", location.getLine());
-            parseContext
-                    .getMetadata()
-                    .create(varDecl.getName(), "locationColumn", location.getCharPositionInLine());
+                    .create(
+                            varDecl.getName(),
+                            "scope",
+                            scopeOf(currentStatementContext.peek().get1()));
         }
         declaration.addVarDecl(varDecl);
+    }
+
+    /** The scope of a variable that the given block item or {@code for} statement declares. */
+    private static VariableScope scopeOf(ParserRuleContext declaring) {
+        if (!(declaring.getParent() instanceof CParser.BlockItemListContext block)) {
+            return new VariableScope(position(declaring.start), position(declaring.stop), true);
+        }
+        final int next = block.blockItem().indexOf(declaring) + 1;
+        // Nothing can use a variable that the last item of a block declares.
+        final Token start =
+                next < block.blockItem().size() ? block.blockItem(next).start : declaring.start;
+        return new VariableScope(position(start), position(block.stop), false);
+    }
+
+    private static SourcePosition position(Token token) {
+        return new SourcePosition(token.getLine(), token.getCharPositionInLine());
     }
 
     public FunctionVisitor(final ParseContext parseContext, Logger uniqueWarningLogger) {
