@@ -23,13 +23,21 @@ import hu.bme.mit.theta.c2xcfa.getBoolExpressionFromC
 import hu.bme.mit.theta.c2xcfa.getExpressionFromC
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.common.logging.Logger.Level.INFO
+import hu.bme.mit.theta.core.decl.Decls.Var
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.anytype.Dereference
+import hu.bme.mit.theta.core.type.anytype.RefExpr
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.frontend.SourcePosition
 import hu.bme.mit.theta.frontend.VariableScope
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CStruct
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.ObjectLayout
 import hu.bme.mit.theta.xcfa.ExactCPrinter
 import hu.bme.mit.theta.xcfa.cli.params.CFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
@@ -37,6 +45,7 @@ import hu.bme.mit.theta.xcfa.cli.utils.ExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.PredPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.YamlWitnessWriter
 import hu.bme.mit.theta.xcfa.cli.utils.replaceVariables
+import hu.bme.mit.theta.xcfa.utils.asConstantBigInteger
 import hu.bme.mit.theta.xcfa.witnesses.*
 import java.io.File
 import kotlin.collections.LinkedHashMap
@@ -52,7 +61,10 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
     parseContext: ParseContext,
     logger: Logger,
   ): String {
-    val precVars = prec.usedVars.filterNot { it.isInternal(parseContext) }
+    val cells = NamedCells(parseContext)
+    val preds = (prec as PredPrec).preds.associateWith { cells.restoreIn(it) }
+    val precVars =
+      preds.values.flatMap(ExprUtils::getVars).toSet().filterNot { it.isInternal(parseContext) }
     val varScopes = precVars.withScope(config, parseContext)
     val printer = ExactCPrinter(precVars.associateWith { it.cName(parseContext) }, parseContext)
     val scopedPreds = LinkedHashMap<PrecisionScope, LinkedHashSet<String>>()
@@ -67,13 +79,13 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
       return true
     }
 
-    for (pred in (prec as PredPrec).preds) {
+    for ((original, pred) in preds) {
       // the atoms may have a scope or an exact C expression where the whole predicate has none
       if (!export(pred) && ExprUtils.getAtoms(pred).count(::export) == 0) {
         logger.writeln(
           INFO,
           "WARNING: Couldn't serialize precision predicate %s, skipping it (no scope or no exact C expression)",
-          pred,
+          original,
         )
       }
     }
@@ -137,6 +149,64 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
     logger.writeln(INFO, "InitialPrecisionsUsed: ${predSet.size}")
 
     return PredPrec.of(predSet)
+  }
+}
+
+/** Restores the C variables and array elements that [replaceVariables] turns into memory cells. */
+private class NamedCells(private val parseContext: ParseContext) {
+  private val elements = mutableMapOf<String, VarDecl<*>>()
+  private val objects: Map<Expr<*>, VarDecl<*>> =
+    parseContext.replacedVariables.keys
+      .filterNot { it.isInternal(parseContext) }
+      .mapNotNull { variable -> address(variable)?.let { it to variable } }
+      .toMap()
+
+  private fun address(variable: VarDecl<*>): Expr<*>? {
+    val value = variable.ref.replaceVariables(parseContext)
+    return when (variable.cType) {
+      is CArray -> value
+      is CStruct -> null
+      else ->
+        (value as? Dereference<*, *, *>)
+          ?.takeIf { it.offset.asConstantBigInteger()?.signum() == 0 }
+          ?.array
+    }
+  }
+
+  private val VarDecl<*>.cType
+    get() = CComplexType.getType(ref, parseContext)
+
+  @Suppress("UNCHECKED_CAST")
+  fun <T : Type> restoreIn(expr: Expr<T>): Expr<T> =
+    (expr as? Dereference<*, *, T>)?.let { nameOf(it)?.ref as Expr<T>? }
+      ?: expr.map { restoreIn(it) }
+
+  private fun nameOf(cell: Dereference<*, *, *>): VarDecl<*>? {
+    val variable =
+      objects[cell.array]
+        ?: ((cell.array as? RefExpr<*>)?.decl as? VarDecl<*>)?.takeIf {
+          it.cType is CArray && !it.isInternal(parseContext)
+        }
+    val index = cell.offset.asConstantBigInteger()
+    val type = variable?.cType
+    return when {
+      variable == null || index == null -> null
+      type is CArray -> element(variable, type, index.toInt()).takeIf { it?.type == cell.type }
+      else -> variable.takeIf { index.signum() == 0 && it.type == cell.type }
+    }
+  }
+
+  private fun element(array: VarDecl<*>, type: CArray, index: Int): VarDecl<*>? {
+    val size = ObjectLayout.constantDimension(type) ?: return null
+    if (index !in 0..<size || parseContext.memoryModel.byteAddressed()) return null
+    return elements.getOrPut("${array.name}[$index]") {
+      Var("${array.name}[$index]", type.embeddedType.smtType).also {
+        val metadata = parseContext.metadata
+        metadata.create(it.name, "cName", "${array.cName(parseContext)}[$index]")
+        metadata.create(it.ref, "cType", type.embeddedType)
+        array.scope(parseContext)?.let { scope -> metadata.create(it.name, "scope", scope) }
+      }
+    }
   }
 }
 

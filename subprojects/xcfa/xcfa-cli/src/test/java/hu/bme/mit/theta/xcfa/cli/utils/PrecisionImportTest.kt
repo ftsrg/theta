@@ -128,6 +128,16 @@ class PrecisionImportTest {
   }
 
   @Test
+  fun memoryCellsKeepTheirNameInC() {
+    for (value in listOf("(((long long)y) == 3LL)", "(((long long)a[1]) == 3LL)")) {
+      val prec = PredPrec.of(predicates(value))
+      val config = XcfaConfig<SpecFrontendConfig, SpecBackendConfig>()
+      val exported = WitnessPredPrecSerializer().serialize(prec, config, parseContext, logger)
+      assertTrue(value in exported) { exported }
+    }
+  }
+
+  @Test
   fun unknownVariablesAreSkipped() {
     assertTrue(predicates("unknown == 3").isEmpty())
   }
