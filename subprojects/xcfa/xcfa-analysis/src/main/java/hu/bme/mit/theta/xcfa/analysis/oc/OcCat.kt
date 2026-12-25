@@ -337,6 +337,21 @@ internal class CatModel(
   val downwardClosed: Boolean by lazy { axioms.all { it.rel.positive } }
 
   /**
+   * Whether an acyclic axiom orders all communication (`rf`, `co`, `fr`, possibly external only),
+   * so the clock per atomic unit of [CatOcChecker] makes a unit atomic over all its locations (else
+   * it adds that axiom for the units that must be).
+   */
+  val indivisibleUnits: Boolean by lazy {
+    axioms.any { axiom ->
+      val ds = ((axiom.rel as? CatRel.Plus)?.rel ?: axiom.rel).disjuncts
+      axiom is CatAxiom.Acyclic &&
+        listOf(Cat.rf to Cat.rfe, Cat.co to Cat.coe, Cat.fr to Cat.fre).all { (r, re) ->
+          r in ds || re in ds
+        }
+    }
+  }
+
+  /**
    * The window of graph k-induction ([OcWindow]), or null if it may be unsound: the one of the
    * model's shape ([PpoFragment.window]), the declared one, or the own-state window.
    */

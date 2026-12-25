@@ -371,6 +371,31 @@ internal class CatOcChecker(
           is CatAxiom.Empty -> eval(axiom.rel).values.forEach { solver.add(not(it)) }
         }
       }
+      if (!model.indivisibleUnits) isolateUnits()
+    }
+
+    /**
+     * Strong isolation of the units atomic over several locations: `rf | co | fr` is acyclic with
+     * each such unit as one node, so no unit sees another between its accesses to two locations.
+     */
+    private fun isolateUnits() {
+      val units =
+        all
+          .filter { !initial(it) && it.const.varDecl != C11_FENCE && it.atomicAcrossLocations }
+          .groupBy { it.clkId }
+          .filterValues { es -> es.map { it.const.varDecl }.toSet().size > 1 }
+      if (units.isEmpty()) return
+      // a cycle leaves a location only within a unit, so only the locations of the units matter
+      val locations = units.values.flatten().map { it.const.varDecl }.toSet()
+      val node = HashMap<E, Any>()
+      units.forEach { (id, es) -> es.forEach { node[it] = id } }
+      val clock = HashMap<Any, Expr<IntType>>()
+      fun c(e: E) = clock.getOrPut(node[e] ?: e) { intConst("i") }
+      eval(Cat.rf or Cat.co or Cat.fr).forEach { (k, cond) ->
+        val (a, b) = k
+        if (a.const.varDecl in locations && (node[a] ?: a) != (node[b] ?: b))
+          solver.add(Imply(cond, Lt(c(a), c(b))))
+      }
     }
   }
 

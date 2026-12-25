@@ -45,6 +45,25 @@ class OcCatWindowTest {
   }
 
   @Test
+  fun unitsAreIndivisibleOnlyUnderOrderedCommunication() {
+    val divisible = setOf(OcCatModels.RC11, OcCatModels.RC11_CAT)
+    listOf(
+        OcCatModels.SC,
+        OcCatModels.WSC,
+        OcCatModels.TSO,
+        OcCatModels.PSO,
+        OcCatModels.RR,
+        OcCatModels.RW,
+        OcCatModels.WW,
+        OcCatModels.WR,
+        OcCatModels.RMO,
+        OcCatModels.ALPHA,
+      )
+      .plus(divisible)
+      .forEach { assertEquals(it !in divisible, it.indivisibleUnits, it.name) }
+  }
+
+  @Test
   fun differenceFromReadFromIsNotDownwardClosed() {
     val model = cat("NoRf") { acyclic((po - rf) or rf or co or fr) }
     assertEquals(false, model.downwardClosed)

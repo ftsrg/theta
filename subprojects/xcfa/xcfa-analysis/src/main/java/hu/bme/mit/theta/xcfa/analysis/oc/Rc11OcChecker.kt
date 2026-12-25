@@ -128,10 +128,7 @@ internal fun rc11Inexact(events: Collection<E>, tags: String?, access: (E) -> C1
       .filterValues { es -> es.map { it.pid }.toSet().size > 1 }
       .keys
   return program
-    .filter {
-      it.const.varDecl in shared &&
-        (it.const.varDecl.name.startsWith(MUTEX_FLAG) || it.inAtomicBlock && c11Tags(it).isEmpty())
-    }
+    .filter { it.const.varDecl in shared && it.atomicAcrossLocations }
     .groupBy { it.clkId }
     .values
     .map { es -> es.map { it.const.varDecl.name }.toSortedSet() }
@@ -157,6 +154,12 @@ private const val SPIN = "__theta_spin_"
 
 /** The flags of [hu.bme.mit.theta.xcfa.passes.concurrency.MutexToVarPass]. */
 private const val MUTEX_FLAG = "__theta_mutex_flag_"
+
+/**
+ * Whether [this] must be atomic with the rest of its unit: a lock flag or an atomic block access.
+ */
+internal val E.atomicAcrossLocations: Boolean
+  get() = const.varDecl.name.startsWith(MUTEX_FLAG) || inAtomicBlock && c11Tags(this).isEmpty()
 
 /**
  * Consistency of an event graph under RC11 (Lahav, Vafeiadis, Kang, Hur, Dreyer: "Repairing
