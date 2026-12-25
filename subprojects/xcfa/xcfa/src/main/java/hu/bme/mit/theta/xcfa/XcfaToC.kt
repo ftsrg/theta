@@ -41,6 +41,7 @@ import hu.bme.mit.theta.core.type.fptype.*
 import hu.bme.mit.theta.core.type.inttype.*
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Mul
+import hu.bme.mit.theta.core.type.inttype.IntExprs.Neg
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr
 import hu.bme.mit.theta.core.type.inttype.IntModExpr
 import hu.bme.mit.theta.core.type.inttype.IntToBvExpr
@@ -55,6 +56,7 @@ import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType.CComplexTypeVisitor
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CPointer
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CStruct
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.integer.CInteger
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.integer.cbool.CBool
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.integer.cchar.CChar
@@ -628,11 +630,12 @@ private fun IntModExpr.isDomainBound(parseContext: ParseContext): Boolean {
 
 /**
  * Prints a Theta expression as a C expression with the same value, or null if it cannot do so
- * exactly. Integers are evaluated in `long long` and bounded, so the C evaluation cannot overflow.
- * Bitvectors are evaluated as their unsigned value in `unsigned long long` and masked to their
- * width, where wraparound is defined; signed comparisons flip the sign bit. Variables are printed
- * by their C name in [names]; any other variable makes the result null. Unlike [Expr.toC], the
- * result is a C expression with exactly the value of the Theta one.
+ * exactly. Integers are evaluated in `long long`, or in `unsigned long long` if they are too large
+ * and not negative, and bounded, so the C evaluation cannot overflow. Bitvectors are evaluated as
+ * their unsigned value in `unsigned long long` and masked to their width, where wraparound is
+ * defined; signed comparisons flip the sign bit. Variables are printed by their C name in [names];
+ * any other variable makes the result null. Unlike [Expr.toC], the result is a C expression with
+ * exactly the value of the Theta one.
  */
 class ExactCPrinter(
   private val names: Map<VarDecl<*>, String>,
@@ -642,9 +645,11 @@ class ExactCPrinter(
   companion object {
     private val LLONG_MIN = BigInteger.valueOf(Long.MIN_VALUE)
     private val LLONG_MAX = BigInteger.valueOf(Long.MAX_VALUE)
+    private val ULLONG_MAX = BigInteger.TWO.pow(64).dec()
 
     /**
-     * The C integer type the frontend gave [decl], unless it is a pointer or wider than 64 bits.
+     * The C integer type the frontend gave [decl], unless it is wider than 64 bits or the variable
+     * holds an address.
      */
     fun cIntegerType(decl: VarDecl<*>, parseContext: ParseContext): CInteger? {
       // not CComplexType.getType: without metadata it guesses a type from the Theta type
@@ -654,7 +659,9 @@ class ExactCPrinter(
           is CSimpleType -> cType.actualType
           else -> null
         }
-      return (type as? CInteger)?.takeIf { it !is CPointer && it.width() in 1..64 }
+      return (type as? CInteger)?.takeIf {
+        it !is CPointer && it !is CArray && it !is CStruct && it.width() in 1..64
+      }
     }
 
     /** The values of the C integer type of [decl], see [cIntegerType]. */
@@ -671,7 +678,10 @@ class ExactCPrinter(
     private fun signBit(width: Int): String = BigInteger.ONE.shiftLeft(width - 1).toString() + "ULL"
   }
 
-  private class IntTerm(val text: String, val min: BigInteger, val max: BigInteger)
+  /** A term of type `long long` if [max] fits, and of type `unsigned long long` otherwise. */
+  private class IntTerm(val text: String, val min: BigInteger, val max: BigInteger) {
+    val signed = max <= LLONG_MAX
+  }
 
   fun print(expr: Expr<BoolType>): String? = bool(expr)
 
@@ -715,14 +725,45 @@ class ExactCPrinter(
     bool(cond)?.let { c -> then?.let { t -> otherwise?.let { o -> "($c ? $t : $o)" } } }
 
   private fun intCompare(left: Expr<*>, op: String, right: Expr<*>): String? {
-    val l = int(left) ?: return null
-    val r = int(right) ?: return null
-    return "(${l.text} $op ${r.text})"
+    val l = int(left)
+    val r = int(right)
+    if (l != null && r != null && comparable(l, r)) return "(${l.text} $op ${r.text})"
+    // compare without the subtractions, which may overflow
+    val (subtracted, added) =
+      (summands(left) + summands(right).map { Neg(it) }).partition { negated(it) != null }
+    val greater = sum(added) ?: return null
+    val smaller = sum(subtracted.map { negated(it)!! }) ?: return null
+    return if (comparable(greater, smaller)) "(${greater.text} $op ${smaller.text})" else null
   }
 
-  /** A `long long` term, or null if a value on the way may leave the range of `long long`. */
+  /** Whether the conversion of the operands to a common type keeps the values. */
+  private fun comparable(a: IntTerm, b: IntTerm) =
+    a.signed && b.signed || minOf(a.min, b.min).signum() >= 0
+
+  @Suppress("UNCHECKED_CAST")
+  private fun summands(e: Expr<*>): List<Expr<IntType>> =
+    if (e is IntAddExpr) e.ops.flatMap(::summands) else listOf(e as Expr<IntType>)
+
+  /** The term, or null if neither `long long` nor `unsigned long long` has all its values. */
   private fun intTerm(text: String, min: BigInteger, max: BigInteger): IntTerm? =
-    if (min >= LLONG_MIN && max <= LLONG_MAX) IntTerm(text, min, max) else null
+    if (min >= LLONG_MIN && max <= LLONG_MAX || min.signum() >= 0 && max <= ULLONG_MAX)
+      IntTerm(text, min, max)
+    else null
+
+  /** The term `a op b` with the given range, evaluated in a type without overflow. */
+  private fun binary(
+    a: IntTerm,
+    op: String,
+    b: IntTerm,
+    min: BigInteger,
+    max: BigInteger,
+  ): IntTerm? {
+    if (a.signed && b.signed && max <= LLONG_MAX)
+      return intTerm("(${a.text} $op ${b.text})", min, max)
+    if (minOf(a.min, b.min, min).signum() < 0) return null
+    val text = "((unsigned long long)${a.text} $op ${b.text})"
+    return intTerm(if (max <= LLONG_MAX) "((long long)$text)" else text, min, max)
+  }
 
   private fun int(e: Expr<*>): IntTerm? =
     when (e) {
@@ -730,14 +771,18 @@ class ExactCPrinter(
         val v = e.value
         val text =
           if (v == LLONG_MIN) "(-9223372036854775807LL - 1)"
-          else if (v.signum() < 0) "(${v}LL)" else "${v}LL"
+          else if (v > LLONG_MAX) "${v}ULL" else if (v.signum() < 0) "(${v}LL)" else "${v}LL"
         intTerm(text, v, v)
       }
       is RefExpr<*> -> {
         val decl = e.decl as? VarDecl<*> ?: return null
         val name = names[decl] ?: return null
         val (min, max) = typeRange(decl, parseContext) ?: return null
-        intTerm("((long long)$name)", min, max)
+        intTerm(
+          if (max <= LLONG_MAX) "((long long)$name)" else "((unsigned long long)$name)",
+          min,
+          max,
+        )
       }
       is IntPosExpr -> int(e.op)
       is IntNegExpr -> int(e.op)?.let(::neg)
@@ -782,6 +827,7 @@ class ExactCPrinter(
 
   /** The sum of [ops], with the positive terms first and the negative ones subtracted. */
   private fun sum(ops: List<Expr<IntType>>): IntTerm? {
+    if (ops.isEmpty()) return int(Int(0))
     val (subtracted, added) = ops.partition { negated(it) != null }
     var acc = added.map { int(it) ?: return null }.reduceOrNull { a, b -> add(a, b) ?: return null }
     for (op in subtracted) {
@@ -791,17 +837,17 @@ class ExactCPrinter(
     return acc
   }
 
-  private fun add(a: IntTerm, b: IntTerm) =
-    intTerm("(${a.text} + ${b.text})", a.min + b.min, a.max + b.max)
+  private fun add(a: IntTerm, b: IntTerm) = binary(a, "+", b, a.min + b.min, a.max + b.max)
 
-  private fun sub(a: IntTerm, b: IntTerm) =
-    intTerm("(${a.text} - ${b.text})", a.min - b.max, a.max - b.min)
+  private fun sub(a: IntTerm, b: IntTerm) = binary(a, "-", b, a.min - b.max, a.max - b.min)
 
-  private fun neg(a: IntTerm) = intTerm("(-${a.text})", a.max.negate(), a.min.negate())
+  private fun neg(a: IntTerm): IntTerm? =
+    if (a.signed && a.min > LLONG_MIN) intTerm("(-${a.text})", a.max.negate(), a.min.negate())
+    else null
 
   private fun mul(a: IntTerm, b: IntTerm): IntTerm? {
     val products = listOf(a.min * b.min, a.min * b.max, a.max * b.min, a.max * b.max)
-    return intTerm("(${a.text} * ${b.text})", products.min(), products.max())
+    return binary(a, "*", b, products.min(), products.max())
   }
 
   private fun bvCompare(
