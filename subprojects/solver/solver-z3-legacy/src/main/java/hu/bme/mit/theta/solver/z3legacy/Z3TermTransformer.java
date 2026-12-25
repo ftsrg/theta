@@ -78,6 +78,7 @@ import hu.bme.mit.theta.core.type.fptype.FpSqrtExpr;
 import hu.bme.mit.theta.core.type.fptype.FpSubExpr;
 import hu.bme.mit.theta.core.type.fptype.FpToBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpToFpExpr;
+import hu.bme.mit.theta.core.type.fptype.FpToIeeeBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpType;
 import hu.bme.mit.theta.core.type.functype.FuncType;
 import hu.bme.mit.theta.core.type.inttype.IntDivExpr;
@@ -199,6 +200,15 @@ final class Z3TermTransformer {
         this.addFunc("bvsmod", this.exprBinaryOperator(BvSModExpr::create));
         this.addFunc("bvurem", this.exprBinaryOperator(BvURemExpr::create));
         this.addFunc("bvsrem", this.exprBinaryOperator(BvSRemExpr::create));
+        // Z3-internal division and remainder, which differ only in how they handle a zero divisor
+        this.addFunc("bvudiv_i", this.exprBinaryOperator(BvUDivExpr::create));
+        this.addFunc("bvsdiv_i", this.exprBinaryOperator(BvSDivExpr::create));
+        this.addFunc("bvsmod_i", this.exprBinaryOperator(BvSModExpr::create));
+        this.addFunc("bvurem_i", this.exprBinaryOperator(BvURemExpr::create));
+        this.addFunc("bvsrem_i", this.exprBinaryOperator(BvSRemExpr::create));
+        // Z3-internal name for the IEEE bits of a floating-point value
+        this.addFunc(
+                "bv_wrap", this.exprUnaryOperator(op -> FpToIeeeBvExpr.of(TypeUtils.castFp(op))));
         this.addFunc("bvor", this.exprMultiaryOperator(BvOrExpr::create));
         this.addFunc("bvand", this.exprMultiaryOperator(BvAndExpr::create));
         this.addFunc("bvxor", this.exprMultiaryOperator(BvXorExpr::create));
