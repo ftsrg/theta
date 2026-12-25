@@ -91,6 +91,7 @@ public final class CegarChecker<P extends Prec, Pr extends Proof, C extends Cex>
         WebDebuggerLogger wdl = WebDebuggerLogger.getInstance();
         do {
             ++iteration;
+            PrecCache.INSTANCE.store(prec);
 
             logger.write(Level.MAINSTEP, "Iteration %d%n", iteration);
             logger.write(Level.MAINSTEP, "| Checking abstraction...%n");
@@ -133,8 +134,6 @@ public final class CegarChecker<P extends Prec, Pr extends Proof, C extends Cex>
                             "! Precision DID change in this iteration" + System.lineSeparator());
                 }
             }
-
-            PrecCache.INSTANCE.store(prec);
 
         } while (!abstractorResult.isSafe() && !refinerResult.isUnsafe());
 
