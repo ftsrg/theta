@@ -24,15 +24,17 @@ import hu.bme.mit.theta.c2xcfa.getExpressionFromC
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.common.logging.Logger.Level.INFO
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.xcfa.ExactCPrinter
 import hu.bme.mit.theta.xcfa.cli.params.CFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.utils.ExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.PredPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.YamlWitnessWriter
 import hu.bme.mit.theta.xcfa.cli.utils.replaceVariables
-import hu.bme.mit.theta.xcfa.toC
 import hu.bme.mit.theta.xcfa.witnesses.*
 import java.io.File
 import kotlin.collections.LinkedHashMap
@@ -48,42 +50,37 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
     parseContext: ParseContext,
     logger: Logger,
   ): String {
-    val precVars = prec.usedVars
+    val precVars = prec.usedVars.filterNot { it.isInternal(parseContext) }
     val varScopes = precVars.withScope(parseContext)
-    val scopedPreds =
-      (prec as PredPrec)
-        .preds
-        .filter { ExprUtils.getVars(it).none { it.isInternal(parseContext) } }
-        .associateWith { pred ->
-          ExprUtils.getVars(pred)
-            .associateWith { varScopes.getValue(it) }
-            .entries
-            .reduceUntilNull(::merge)
-            ?.component2()
-        }
-        .groupByValue()
+    val printer = ExactCPrinter(precVars.associateWith { it.cName(parseContext) }, parseContext)
+    val scopedPreds = LinkedHashMap<PrecisionScope, LinkedHashSet<String>>()
+
+    fun export(pred: Expr<BoolType>): Boolean {
+      val vars = ExprUtils.getVars(pred)
+      if (vars.any { it.isInternal(parseContext) }) return false
+      val scope =
+        vars.associateWith { varScopes.getValue(it) }.entries.reduceUntilNull(::merge)?.value
+      val value = scope?.let { printer.print(pred) } ?: return false
+      scopedPreds.getOrPut(scope) { LinkedHashSet() }.add(value)
+      return true
+    }
+
+    for (pred in (prec as PredPrec).preds) {
+      // the atoms may have a scope or an exact C expression where the whole predicate has none
+      if (!export(pred) && ExprUtils.getAtoms(pred).count(::export) == 0) {
+        logger.writeln(
+          INFO,
+          "WARNING: Couldn't serialize precision predicate %s, skipping it (no scope or no exact C expression)",
+          pred,
+        )
+      }
+    }
 
     val contents =
-      scopedPreds.map { (scope, preds) ->
-        val values =
-          preds.mapNotNull {
-            try {
-              val cExpr = it.toC(parseContext)
-              precVars.fold(cExpr) { pred, v ->
-                pred.replace(v.name.toC(), v.name.split("::").last())
-              }
-            } catch (e: NotImplementedError) {
-              logger.writeln(
-                INFO,
-                "WARNING: Couldn't serialize precision predicate, skipping it (%s)",
-                e.message,
-              )
-              null
-            }
-          }
-
+      scopedPreds.map { (scope, values) ->
         ContentItem(
-          precision = Precision(Format.C_EXPRESSION, scope, PrecisionType.PREDICATE, values)
+          precision =
+            Precision(Format.C_EXPRESSION, scope, PrecisionType.PREDICATE, values.toList())
         )
       }
 
