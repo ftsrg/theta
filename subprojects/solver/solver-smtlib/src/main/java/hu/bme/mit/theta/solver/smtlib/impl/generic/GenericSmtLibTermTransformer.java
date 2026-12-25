@@ -561,6 +561,15 @@ public class GenericSmtLibTermTransformer implements SmtLibTermTransformer {
                 return FpMathFuncExpr.create(
                         mathFunction.get(), transformTerm(funAppParams.get(0), model, vars));
             }
+            final var dereferencedType = SmtLibDereferenceDecls.resultTypeOf(decl);
+            if (dereferencedType.isPresent() && funAppParams.size() == 3) {
+                return Dereference.of(
+                                transformTerm(funAppParams.get(0), model, vars),
+                                transformTerm(funAppParams.get(1), model, vars),
+                                dereferencedType.get())
+                        .withUniquenessExpr(
+                                cast(transformTerm(funAppParams.get(2), model, vars), Int()));
+            }
             funcExpr = checkNotNull(decl.getRef());
         } else {
             final var funDefImpl = model.getTerm(funName);
