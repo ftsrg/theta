@@ -647,6 +647,15 @@ class ExactCPrinter(
     private val LLONG_MAX = BigInteger.valueOf(Long.MAX_VALUE)
     private val ULLONG_MAX = BigInteger.TWO.pow(64).dec()
 
+    private val UNSIGNED_TYPES =
+      mapOf(
+          8 to "unsigned char",
+          16 to "unsigned short",
+          32 to "unsigned int",
+          64 to "unsigned long long",
+        )
+        .mapKeys { BigInteger.TWO.pow(it.key) }
+
     /**
      * The C integer type the frontend gave [decl], unless it is wider than 64 bits or the variable
      * holds an address.
@@ -795,6 +804,10 @@ class ExactCPrinter(
       is IntMulExpr ->
         negated(e)?.let { positive -> int(positive)?.let(::neg) }
           ?: e.ops.map { int(it) ?: return null }.reduceOrNull { a, b -> mul(a, b) ?: return null }
+      is IntModExpr -> conversion(e.leftOp, e.rightOp) ?: mod(int(e.leftOp), int(e.rightOp))
+      // for a positive divisor, the remainder is the modulo
+      is IntRemExpr -> conversion(e.leftOp, e.rightOp) ?: mod(int(e.leftOp), int(e.rightOp))
+      is IntDivExpr -> div(int(e.leftOp), int(e.rightOp))
       is IteExpr<*> -> {
         val c = bool(e.cond) ?: return null
         val t = int(e.then) ?: return null
@@ -848,6 +861,57 @@ class ExactCPrinter(
   private fun mul(a: IntTerm, b: IntTerm): IntTerm? {
     val products = listOf(a.min * b.min, a.min * b.max, a.max * b.min, a.max * b.max)
     return binary(a, "*", b, products.min(), products.max())
+  }
+
+  /** The nonnegative remainder, whereas `%` in C takes the sign of [a]; positive [b] only. */
+  private fun mod(a: IntTerm?, b: IntTerm?): IntTerm? {
+    if (a == null || b == null || b.min.signum() <= 0) return null
+    if (a.min.signum() >= 0 && a.max < b.min) return a
+    val max = b.max.dec()
+    if (a.min.signum() >= 0) return binary(a, "%", b, BigInteger.ZERO, max.min(a.max))
+    if (max + b.max > LLONG_MAX) return null
+    return intTerm("((${a.text} % ${b.text} + ${b.text}) % ${b.text})", BigInteger.ZERO, max)
+  }
+
+  /** The quotient rounded down, whereas `/` in C rounds towards zero; positive [b] only. */
+  private fun div(a: IntTerm?, b: IntTerm?): IntTerm? {
+    if (a == null || b == null || b.min.signum() <= 0) return null
+    val multiple = if (a.min.signum() >= 0) a else sub(a, mod(a, b) ?: return null) ?: return null
+    val quotients = listOf(multiple.min / b.min, multiple.min / b.max, a.max / b.min, a.max / b.max)
+    return binary(multiple, "/", b, quotients.min(), quotients.max())
+  }
+
+  /** [e] modulo the number of values of an unsigned type, which is the conversion to that type. */
+  private fun conversion(e: Expr<*>, modulus: Expr<*>): IntTerm? {
+    val values = (modulus as? IntLitExpr)?.value ?: return null
+    val type = UNSIGNED_TYPES[values] ?: return null
+    int(e)
+      ?.takeIf { it.min.signum() >= 0 && it.max < values }
+      ?.let {
+        return it
+      }
+    val converted = "($type)${wrapping(e) ?: return null}"
+    return if (values <= LLONG_MAX)
+      IntTerm("((long long)$converted)", BigInteger.ZERO, values.dec())
+    else IntTerm("($converted)", BigInteger.ZERO, values.dec())
+  }
+
+  /** A C expression that is congruent to [e] modulo 2^64, and may thus wrap around. */
+  private fun wrapping(e: Expr<*>): String? {
+    int(e)?.let {
+      return it.text
+    }
+    fun nary(separator: String): String? {
+      val ops = e.ops.map { "(unsigned long long)${wrapping(it) ?: return null}" }
+      return ops.joinToString(separator, "(", ")")
+    }
+    return when (e) {
+      is IntLitExpr -> "${e.value.mod(BigInteger.TWO.pow(64))}ULL"
+      is IntAddExpr -> nary(" + ")
+      is IntSubExpr -> nary(" - ")
+      is IntMulExpr -> nary(" * ")
+      else -> null
+    }
   }
 
   private fun bvCompare(
