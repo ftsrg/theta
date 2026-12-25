@@ -34,6 +34,8 @@ import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.frontend.SourcePosition
 import hu.bme.mit.theta.frontend.VariableScope
+import hu.bme.mit.theta.frontend.transformation.model.statements.CGotoLoop
+import hu.bme.mit.theta.frontend.transformation.model.statements.CLoop
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CStruct
@@ -45,6 +47,7 @@ import hu.bme.mit.theta.xcfa.cli.utils.ExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.PredPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.YamlWitnessWriter
 import hu.bme.mit.theta.xcfa.cli.utils.replaceVariables
+import hu.bme.mit.theta.xcfa.cli.utils.toLocation
 import hu.bme.mit.theta.xcfa.utils.asConstantBigInteger
 import hu.bme.mit.theta.xcfa.witnesses.*
 import java.io.File
@@ -75,7 +78,9 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
       val scope =
         vars.associateWith { varScopes.getValue(it) }.entries.reduceUntilNull(::merge)?.value
       val value = scope?.let { printer.print(pred) } ?: return false
-      scopedPreds.getOrPut(scope) { LinkedHashSet() }.add(value)
+      for (loopOrScope in scope.loops(vars, config, parseContext).ifEmpty { listOf(scope) }) {
+        scopedPreds.getOrPut(loopOrScope) { LinkedHashSet() }.add(value)
+      }
       return true
     }
 
@@ -309,6 +314,38 @@ private fun Collection<VarDecl<*>>.withScope(config: XcfaConfig<*, *>, parseCont
         )
     }
   }
+
+/**
+ * The loops at which the names of [vars] refer to these variables. Other tools only use predicates
+ * at loop heads, but they find these in a wider scope than that of a local variable themselves,
+ * unless the loops consist of `goto` statements.
+ */
+private fun PrecisionScope.loops(
+  vars: Collection<VarDecl<*>>,
+  config: XcfaConfig<*, *>,
+  parseContext: ParseContext,
+): List<PrecisionScope> {
+  val function = functionName ?: location?.function
+  val loops = parseContext.loops.filterKeys { function == null || it == function }
+  if (location == null && loops.values.flatten().none { it is CGotoLoop }) return emptyList()
+
+  // the elements of an array are visible where the array is
+  fun VarDecl<*>.isVisibleAt(loop: CLoop): Boolean =
+    loop.variablesAtGuard[cName(parseContext).substringBefore("[")]?.name ==
+      name.substringBefore("[")
+
+  return loops.flatMap { (functionName, loopsOfFunction) ->
+    loopsOfFunction
+      .filter { loop -> vars.all { it.isVisibleAt(loop) } }
+      .mapNotNull { loop ->
+        val type =
+          if (loop is CGotoLoop) PrecisionScopeType.LOCATION else PrecisionScopeType.LOOP_LOCATION
+        loop.toLocation(config.inputConfig.input?.name, functionName)?.let {
+          PrecisionScope(type, location = it)
+        }
+      }
+  }
+}
 
 /** The scope of a local variable, or null for parameters and global variables. */
 private fun VarDecl<*>.scope(parseContext: ParseContext): VariableScope? =

@@ -138,6 +138,79 @@ class PrecisionImportTest {
   }
 
   @Test
+  fun predicatesAreExportedAtTheLoopsThatSeeTheirVariables() {
+    val program =
+      """
+      extern int nondet(void);
+      int main(void) {
+        int x = nondet();
+        while (nondet()) {
+          x = x + 1;
+          for (int i = nondet(); i < 3; i++) {
+            int y = i;
+            do { y = y + nondet(); } while (nondet());
+            if (y == i) i++;
+          }
+        }
+        return x;
+      }"""
+    val parseContext = ParseContext()
+    val property = XcfaProperty(ErrorDetection.ERROR_LOCATION)
+    val xcfa = getXcfaFromC(program.byteInputStream(), parseContext, false, property, logger).first
+
+    val linesOfLoops =
+      listOf("::x", "::y").map { name ->
+        val it = xcfa.collectVars().single { it.name.endsWith(name) }
+        val prec = PredPrec.of(Eq(cast(it.ref, Int()), Int(1)))
+        val config = XcfaConfig<SpecFrontendConfig, SpecBackendConfig>()
+        val exported = WitnessPredPrecSerializer().serialize(prec, config, parseContext, logger)
+        Regex("type: 'loop_location'\\s+location:\\s+(?:file_name: .*\\s+)?line: (\\d+)")
+          .findAll(exported)
+          .map { match -> match.groupValues[1].toInt() }
+          .sorted()
+          .map { line -> program.lines()[line - 1].trim().substringBefore(" ") }
+          .toList()
+      }
+    assertEquals(listOf(listOf("while", "for", "do"), listOf("do")), linesOfLoops)
+  }
+
+  @Test
+  fun predicatesAreExportedAtTheHeadsOfGotoLoops() {
+    val program =
+      """
+      extern int nondet(void);
+      int x;
+      int main(void) {
+        int live = nondet();
+        int dead = nondet();
+        goto entry;
+        head: x = x + live;
+        dead = x;
+        if (nondet()) goto skip;
+        x = x + dead;
+        skip: x = x + 3;
+        entry: ;
+        if (nondet()) goto head;
+        end: return x;
+      }"""
+    val parseContext = ParseContext()
+    val property = XcfaProperty(ErrorDetection.ERROR_LOCATION)
+    val xcfa = getXcfaFromC(program.byteInputStream(), parseContext, false, property, logger).first
+    val linesOfPredicates =
+      listOf("x", "main::live", "main::dead").map { name ->
+        val variable = xcfa.collectVars().single { it.name == name }
+        val prec = PredPrec.of(Eq(cast(variable.ref, Int()), Int(1)))
+        val config = XcfaConfig<SpecFrontendConfig, SpecBackendConfig>()
+        val exported = WitnessPredPrecSerializer().serialize(prec, config, parseContext, logger)
+        val line = Regex("type: 'location'\\s+location:\\s+(?:file_name: .*\\s+)?line: (\\d+)")
+        program.lines()[line.findAll(exported).single().groupValues[1].toInt() - 1].trim()
+      }
+    // a predicate that matters at no loop is exported in the scope of its variable
+    val head = "if (nondet()) goto head;"
+    assertEquals(listOf(head, head, "goto entry;"), linesOfPredicates)
+  }
+
+  @Test
   fun unknownVariablesAreSkipped() {
     assertTrue(predicates("unknown == 3").isEmpty())
   }
