@@ -26,8 +26,6 @@ import hu.bme.mit.theta.common.logging.Logger.Level.INFO
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
-import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
-import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CPointer
 import hu.bme.mit.theta.xcfa.cli.params.CFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.utils.ExplPrecSerializer
@@ -159,11 +157,7 @@ class WitnessExplPrecSerializer : ExplPrecSerializer {
 
     val contents =
       procedureVars.map { (scope, vars) ->
-        val values =
-          vars.map {
-            val prefix = if (CComplexType.getType(it.ref, parseContext) is CPointer) "" else "&"
-            prefix + it.name.split("::").last()
-          }
+        val values = vars.map { "&" + it.cName(parseContext) }
         ContentItem(
           precision = Precision(Format.C_EXPRESSION, scope, PrecisionType.EXPLICIT, values)
         )
@@ -251,6 +245,9 @@ private fun Collection<VarDecl<*>>.withScope(parseContext: ParseContext) =
 
 fun VarDecl<*>.isInternal(parseContext: ParseContext): Boolean =
   parseContext.metadata.getMetadataValue(this.name, "cName").isEmpty
+
+private fun VarDecl<*>.cName(parseContext: ParseContext): String =
+  parseContext.metadata.getMetadataValue(this.name, "cName").get() as String
 
 private fun getMetadata(config: XcfaConfig<*, *>): Metadata =
   YamlWitnessWriter()
