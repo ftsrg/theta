@@ -48,4 +48,12 @@ class PrecReuseTest {
     val prec = PredPrec.of(listOf(Eq(deref, Int(5)), Eq(x.ref, Int(3))))
     assertEquals(prec, roundTrip(prec))
   }
+
+  @Test
+  fun predicatesOverUnknownVariablesAreSkipped() {
+    val serializer = GenericPredPrecSerializer()
+    val prec = PredPrec.of(Eq(x.ref, Int(3)))
+    val serialized = serializer.serialize(prec, config, parseContext, logger)
+    assertEquals(PredPrec.of(), serializer.parse(serialized, listOf(), parseContext, logger))
+  }
 }

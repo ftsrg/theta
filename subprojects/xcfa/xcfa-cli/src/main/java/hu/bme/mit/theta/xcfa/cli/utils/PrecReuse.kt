@@ -299,6 +299,7 @@ class GenericPredPrecSerializer : PredPrecSerializer {
         try {
           var expr = termTransformer.toExpr(t, BoolExprs.Bool(), SmtLibModel(emptyMap()))
           expr = ExprUtils.changeDecls(expr, varLookup)
+          check(ExprUtils.getConstants(expr).isEmpty()) { "unknown variable" }
           ExprUtils.simplify(expr)
         } catch (e: Exception) {
           logger.writeln(
