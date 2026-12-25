@@ -21,6 +21,7 @@ import hu.bme.mit.theta.analysis.Prec
 import hu.bme.mit.theta.analysis.expl.ExplPrec
 import hu.bme.mit.theta.analysis.pred.PredPrec
 import hu.bme.mit.theta.analysis.ptr.PtrPrec
+import hu.bme.mit.theta.analysis.ptr.helperVarsIn
 import hu.bme.mit.theta.analysis.utils.PrecCache
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.common.logging.Logger.Level.INFO
@@ -70,6 +71,7 @@ import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessPredPrecSerializer
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.utils.asConstantBigInteger
 import hu.bme.mit.theta.xcfa.utils.collectVars
+import hu.bme.mit.theta.xcfa.utils.dereferences
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -142,8 +144,12 @@ object PrecReuse {
           "WARNING: Precision reuse selected, but provided precision file format not recognised.",
         )
 
-    val vars = xcfa.collectVars() + parseContext.replacedVariables.keys
-    prec = serializer(format).parse(precFile.readText(), vars, parseContext, logger)
+    val input = precFile.readText()
+    val derefs = xcfa.procedures.flatMap { it.edges }.flatMap { it.label.dereferences }
+    val addressTypes = derefs.flatMap { listOf(it.array.type, it.offset.type) }.toSet()
+    val vars =
+      xcfa.collectVars() + parseContext.replacedVariables.keys + helperVarsIn(input, addressTypes)
+    prec = serializer(format).parse(input, vars, parseContext, logger)
   }
 
   fun <P : Prec> get(): P =
@@ -300,7 +306,10 @@ class GenericPredPrecSerializer : PredPrecSerializer {
 
     val varLookup =
       funDecls.keys
-        .associateBy(symbolTable::getConst) { name -> currentVars.find { it.toSymbol() == name } }
+        .associateBy(symbolTable::getConst) { name ->
+          val type = symbolTable.getConst(name).type
+          currentVars.find { it.toSymbol() == name && it.type == type }
+        }
         .filterValues { it != null }
 
     val preds =

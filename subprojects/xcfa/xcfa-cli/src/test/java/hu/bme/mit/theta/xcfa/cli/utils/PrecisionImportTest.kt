@@ -15,22 +15,34 @@
  */
 package hu.bme.mit.theta.xcfa.cli.utils
 
+import hu.bme.mit.theta.analysis.Prec
 import hu.bme.mit.theta.analysis.expl.ExplPrec
 import hu.bme.mit.theta.analysis.pred.PredPrec
 import hu.bme.mit.theta.c2xcfa.getXcfaFromC
 import hu.bme.mit.theta.common.logging.NullLogger
 import hu.bme.mit.theta.core.type.anytype.Dereference
+import hu.bme.mit.theta.core.type.inttype.IntExprs.Eq
+import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr
 import hu.bme.mit.theta.core.utils.ExprUtils
+import hu.bme.mit.theta.core.utils.StmtUtils
+import hu.bme.mit.theta.core.utils.TypeUtils.cast
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.xcfa.ErrorDetection
 import hu.bme.mit.theta.xcfa.XcfaProperty
+import hu.bme.mit.theta.xcfa.analysis.XcfaAction
+import hu.bme.mit.theta.xcfa.cli.params.Domain
+import hu.bme.mit.theta.xcfa.cli.params.SpecBackendConfig
+import hu.bme.mit.theta.xcfa.cli.params.SpecFrontendConfig
+import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessPredPrecSerializer
 import hu.bme.mit.theta.xcfa.utils.collectVars
+import java.io.File
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 
 /** Imported precisions refer to the C program, not to the program that the passes produce. */
 class PrecisionImportTest {
@@ -127,5 +139,27 @@ class PrecisionImportTest {
     assertEquals(variables("&s"), variables("&s.g"))
     assertEquals(1, variables("&b[1]").size)
     assertEquals(variables("&b"), variables("&b[1]"))
+  }
+
+  @Test
+  fun genericFormatRestoresAllVariables(@TempDir folder: File) {
+    val edges = xcfa.procedures.flatMap { it.edges }
+    val constants = parseContext.replacedVariables.keys
+    val used = edges.flatMap { StmtUtils.getVars(XcfaAction(0, it).stmts) } - constants
+    assertTrue(setOf("__idx_0", "__o_0").all { name -> used.any { it.name == name } })
+
+    val preds = used.filter { it.type == Int() }.map { Eq(cast(it.ref, Int()), Int(1)) }
+    for ((domain, prec) in
+      listOf(Domain.EXPL to ExplPrec.of(used), Domain.PRED_BOOL to PredPrec.of(preds))) {
+      PrecReuse.setDomain(domain)
+      val config = XcfaConfig<SpecFrontendConfig, SpecBackendConfig>()
+      val serializers = PrecReuseFormat.GENERIC
+      val serializer =
+        if (prec is ExplPrec) serializers.explPrecSerializer else serializers.predPrecSerializer
+      val file = File(folder, "prec.txt")
+      file.writeText(serializer.serialize(prec, config, parseContext, logger))
+      PrecReuse.load(file.path, xcfa, parseContext, logger)
+      assertEquals(prec, PrecReuse.get<Prec>())
+    }
   }
 }
