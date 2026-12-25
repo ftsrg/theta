@@ -371,8 +371,14 @@ final class Z3TermTransformer {
                             (Expr<BvType>) this.transform(term.getArgs()[1], model, vars);
                     Expr<BvType> op3 =
                             (Expr<BvType>) this.transform(term.getArgs()[2], model, vars);
-                    return FpLitExpr.of(
-                            ((BvLitExpr) op1).getValue()[0], (BvLitExpr) op2, (BvLitExpr) op3);
+                    if (op1 instanceof BvLitExpr sign
+                            && op2 instanceof BvLitExpr exponent
+                            && op3 instanceof BvLitExpr significand) {
+                        return FpLitExpr.of(sign.getValue()[0], exponent, significand);
+                    }
+                    return FpFromIeeeBvExpr.of(
+                            BvExprs.Concat(List.of(op1, op2, op3)),
+                            FpType.of(op2.getType().getSize(), op3.getType().getSize() + 1));
                 });
         this.environment.put(
                 Tuple2.of("const", 1),
