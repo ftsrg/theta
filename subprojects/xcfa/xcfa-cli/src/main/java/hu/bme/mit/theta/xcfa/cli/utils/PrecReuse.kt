@@ -211,7 +211,7 @@ class GenericExplPrecSerializer : ExplPrecSerializer {
     parseContext: ParseContext,
     logger: Logger,
   ): ExplPrec {
-    val varNames = removeScopes(input).trim().split(Regex("\\s+"))
+    val varNames = removeScopes(input).split(Regex("\\s+")).filter { it.isNotEmpty() }
     val vars = currentVars.filter { varNames.contains(it.name) }
 
     logger.writeln(INFO, "InitialPrecisionsFound: ${varNames.size}")

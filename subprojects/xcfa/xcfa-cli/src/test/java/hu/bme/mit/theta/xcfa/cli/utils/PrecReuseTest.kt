@@ -15,6 +15,7 @@
  */
 package hu.bme.mit.theta.xcfa.cli.utils
 
+import hu.bme.mit.theta.analysis.expl.ExplPrec
 import hu.bme.mit.theta.analysis.pred.PredPrec
 import hu.bme.mit.theta.common.logging.NullLogger
 import hu.bme.mit.theta.core.decl.Decls.Var
@@ -55,5 +56,13 @@ class PrecReuseTest {
     val prec = PredPrec.of(Eq(x.ref, Int(3)))
     val serialized = serializer.serialize(prec, config, parseContext, logger)
     assertEquals(PredPrec.of(), serializer.parse(serialized, listOf(), parseContext, logger))
+  }
+
+  @Test
+  fun emptyPrecisions() {
+    assertEquals(PredPrec.of(), roundTrip(PredPrec.of()))
+    val serializer = GenericExplPrecSerializer()
+    val serialized = serializer.serialize(ExplPrec.empty(), config, parseContext, logger)
+    assertEquals(ExplPrec.empty(), serializer.parse(serialized, listOf(x), parseContext, logger))
   }
 }
