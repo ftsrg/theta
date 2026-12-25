@@ -386,6 +386,9 @@ class ReferenceElimination(
         }
 
     val allReferredVars = referredVars + globalReferredVars
+    allReferredVars.keys.forEach {
+      parseContext.replacedVariables[it] = it.changeReferredVars(allReferredVars)
+    }
     if (allReferredVars.isNotEmpty()) {
       val edges = LinkedHashSet(builder.getEdges())
       for (edge in edges) {

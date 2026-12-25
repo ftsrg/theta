@@ -94,6 +94,9 @@ class SimplifyExprsPass(
       .getConstAndModifiedVars(builder.parent.getProcedures(), constValuation, modifiedGlobals)
 
     builder.getVars().getConstAndModifiedVars(setOf(builder), constValuation)
+    constValuation.toMap().forEach { (decl, value) ->
+      if (decl is VarDecl<*>) parseContext.replacedVariables[decl] = value
+    }
 
     lateinit var lastEdges: LinkedHashSet<XcfaEdge>
     do {

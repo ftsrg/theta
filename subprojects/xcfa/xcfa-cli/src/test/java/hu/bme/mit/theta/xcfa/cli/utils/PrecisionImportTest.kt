@@ -1,0 +1,131 @@
+/*
+ *  Copyright 2026 Budapest University of Technology and Economics
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+package hu.bme.mit.theta.xcfa.cli.utils
+
+import hu.bme.mit.theta.analysis.expl.ExplPrec
+import hu.bme.mit.theta.analysis.pred.PredPrec
+import hu.bme.mit.theta.c2xcfa.getXcfaFromC
+import hu.bme.mit.theta.common.logging.NullLogger
+import hu.bme.mit.theta.core.type.anytype.Dereference
+import hu.bme.mit.theta.core.type.inttype.IntLitExpr
+import hu.bme.mit.theta.core.utils.ExprUtils
+import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.xcfa.ErrorDetection
+import hu.bme.mit.theta.xcfa.XcfaProperty
+import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessExplPrecSerializer
+import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessPredPrecSerializer
+import hu.bme.mit.theta.xcfa.utils.collectVars
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/** Imported precisions refer to the C program, not to the program that the passes produce. */
+class PrecisionImportTest {
+
+  private val program =
+    """
+    extern int nondet(void);
+    extern void reach_error(void);
+    struct pair { int f; int g; };
+    int main(void) {
+      const int n = 5;
+      int x = nondet();
+      int y = nondet();
+      int *q = &y;
+      int a[2];
+      struct pair s;
+      s.g = nondet();
+      while (nondet()) {
+        int b[2];
+        struct pair t;
+        a[x] = x; b[x] = x; t.g = x;
+        x = x + n;
+        *q = a[x] + b[x] + s.g + t.g;
+      }
+      if (x + y + s.g == 7) reach_error();
+      return 0;
+    }
+    """
+
+  private val parseContext = ParseContext()
+  private val logger = NullLogger.getInstance()
+  private val xcfa by lazy {
+    val property = XcfaProperty(ErrorDetection.ERROR_LOCATION)
+    getXcfaFromC(program.byteInputStream(), parseContext, false, property, logger).first
+  }
+  private val vars by lazy { xcfa.collectVars() + parseContext.replacedVariables.keys }
+
+  private fun yaml(type: String, value: String) =
+    """
+    - entry_type: 'precision_set'
+      metadata:
+        format_version: '2.1'
+        uuid: '00000000-0000-0000-0000-000000000000'
+        creation_time: '2026-01-01T00:00:00Z'
+        producer: { name: 'test', version: '1' }
+        task:
+          input_files: [ 'test.c' ]
+          input_file_hashes: { 'test.c': '0' }
+          specification: 'G ! call(reach_error())'
+          data_model: 'ILP32'
+          language: 'C'
+      content:
+      - precision:
+          format: 'c_expression'
+          scope: { type: 'function', function_name: 'main' }
+          type: '$type'
+          values: [ '$value' ]
+    """
+      .trimIndent()
+
+  private fun predicates(value: String) =
+    (WitnessPredPrecSerializer().parse(yaml("predicates", value), vars, parseContext, logger)
+        as PredPrec)
+      .preds
+
+  private fun variables(value: String) =
+    (WitnessExplPrecSerializer().parse(yaml("memory_locations", value), vars, parseContext, logger)
+        as ExplPrec)
+      .vars
+      .map { it.name }
+
+  @Test
+  fun constantsAreReplacedByTheirValue() {
+    val pred = predicates("x < n").single()
+    assertEquals(listOf("main::x"), ExprUtils.getVars(pred).map { it.name })
+    assertTrue(pred.ops.any { it is IntLitExpr }) { "$pred" }
+  }
+
+  @Test
+  fun variablesInMemoryAreDereferenced() {
+    val pred = predicates("y == 3").single()
+    assertTrue(pred.ops.any { it is Dereference<*, *, *> }) { "$pred" }
+  }
+
+  @Test
+  fun unknownVariablesAreSkipped() {
+    assertTrue(predicates("unknown == 3").isEmpty())
+  }
+
+  @Test
+  fun memoryLocationsOfVariables() {
+    assertEquals(listOf("main::x"), variables("&x"))
+    assertEquals(variables("&a"), variables("&a[1]"))
+    assertEquals(variables("&s"), variables("&s.g"))
+    assertEquals(1, variables("&b[1]").size)
+    assertEquals(variables("&b"), variables("&b[1]"))
+  }
+}

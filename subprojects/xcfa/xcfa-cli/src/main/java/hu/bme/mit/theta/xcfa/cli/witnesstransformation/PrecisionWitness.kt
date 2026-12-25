@@ -33,6 +33,7 @@ import hu.bme.mit.theta.xcfa.cli.params.CFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.utils.ExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.PredPrecSerializer
+import hu.bme.mit.theta.xcfa.cli.utils.replaceVariables
 import hu.bme.mit.theta.xcfa.toC
 import hu.bme.mit.theta.xcfa.witnesses.*
 import java.util.*
@@ -122,7 +123,7 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
         it.values.mapNotNull { value ->
           try {
             val expr = getBoolExpressionFromC(value, parseContext, false, false, logger, vars)
-            ExprUtils.simplify(expr)
+            ExprUtils.simplify(expr.replaceVariables(parseContext))
           } catch (e: RuntimeException) {
             logger.writeln(
               INFO,
@@ -202,7 +203,9 @@ class WitnessExplPrecSerializer : ExplPrecSerializer {
         it.values.flatMap { value ->
           try {
             val expr = getExpressionFromC(value, parseContext, false, false, logger, vars)
-            ExprUtils.getVars(expr)
+            ExprUtils.getVars(expr).flatMap {
+              ExprUtils.getVars(it.ref.replaceVariables(parseContext))
+            }
           } catch (e: RuntimeException) {
             logger.writeln(
               INFO,

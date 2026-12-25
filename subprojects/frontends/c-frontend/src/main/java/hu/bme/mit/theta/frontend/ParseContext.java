@@ -15,6 +15,7 @@
  */
 package hu.bme.mit.theta.frontend;
 
+import hu.bme.mit.theta.core.decl.VarDecl;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArchitectureType;
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArithmeticType;
@@ -135,6 +136,14 @@ public class ParseContext {
 
     public void setSourceTraits(Map<String, Integer> sourceTraits) {
         this.sourceTraits = sourceTraits;
+    }
+
+    // C variables that the passes replaced in the whole program -> their replacement, which may
+    // contain further replaced variables.
+    private final Map<VarDecl<?>, Expr<?>> replacedVariables = new LinkedHashMap<>();
+
+    public Map<VarDecl<?>, Expr<?>> getReplacedVariables() {
+        return replacedVariables;
     }
 
     public boolean isAddressReuseObservable() {

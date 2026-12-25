@@ -28,16 +28,24 @@ import hu.bme.mit.theta.core.decl.ConstDecl
 import hu.bme.mit.theta.core.decl.Decl
 import hu.bme.mit.theta.core.decl.Decls
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.anytype.Dereference
+import hu.bme.mit.theta.core.type.anytype.RefExpr
+import hu.bme.mit.theta.core.type.anytype.Reference
 import hu.bme.mit.theta.core.type.arraytype.ArrayExprs
 import hu.bme.mit.theta.core.type.booltype.BoolExprs
 import hu.bme.mit.theta.core.type.bvtype.BvExprs
 import hu.bme.mit.theta.core.type.fptype.FpExprs
 import hu.bme.mit.theta.core.type.functype.FuncType
 import hu.bme.mit.theta.core.type.inttype.IntExprs
+import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
 import hu.bme.mit.theta.core.type.rattype.RatExprs
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CStruct
 import hu.bme.mit.theta.solver.smtlib.dsl.gen.SMTLIBv2Lexer
 import hu.bme.mit.theta.solver.smtlib.dsl.gen.SMTLIBv2Parser
 import hu.bme.mit.theta.solver.smtlib.impl.generic.GenericSmtLibDeclTransformer
@@ -60,6 +68,8 @@ import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.witnesstransformation.WitnessPredPrecSerializer
 import hu.bme.mit.theta.xcfa.model.XCFA
+import hu.bme.mit.theta.xcfa.utils.asConstantBigInteger
+import hu.bme.mit.theta.xcfa.utils.collectVars
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -111,12 +121,7 @@ object PrecReuse {
     emptyPrec = domain.initPrec(XCFA("", emptySet()), InitPrec.EMPTY).unwrap()
   }
 
-  fun load(
-    precFilePath: String?,
-    currentVars: Iterable<VarDecl<*>> = emptyList(),
-    parseContext: ParseContext,
-    logger: Logger,
-  ) {
+  fun load(precFilePath: String?, xcfa: XCFA, parseContext: ParseContext, logger: Logger) {
     precFilePath
       ?: return warnInitEmptyPrec(
         logger,
@@ -137,7 +142,8 @@ object PrecReuse {
           "WARNING: Precision reuse selected, but provided precision file format not recognised.",
         )
 
-    prec = serializer(format).parse(precFile.readText(), currentVars, parseContext, logger)
+    val vars = xcfa.collectVars() + parseContext.replacedVariables.keys
+    prec = serializer(format).parse(precFile.readText(), vars, parseContext, logger)
   }
 
   fun <P : Prec> get(): P =
@@ -212,7 +218,10 @@ class GenericExplPrecSerializer : ExplPrecSerializer {
     logger: Logger,
   ): ExplPrec {
     val varNames = removeScopes(input).split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val vars = currentVars.filter { varNames.contains(it.name) }
+    val vars =
+      currentVars
+        .filter { varNames.contains(it.name) }
+        .flatMap { ExprUtils.getVars(it.ref.replaceVariables(parseContext)) }
 
     logger.writeln(INFO, "InitialPrecisionsFound: ${varNames.size}")
     logger.writeln(INFO, "InitialPrecisionsUsed: ${vars.size}")
@@ -300,7 +309,7 @@ class GenericPredPrecSerializer : PredPrecSerializer {
           var expr = termTransformer.toExpr(t, BoolExprs.Bool(), SmtLibModel(emptyMap()))
           expr = ExprUtils.changeDecls(expr, varLookup)
           check(ExprUtils.getConstants(expr).isEmpty()) { "unknown variable" }
-          ExprUtils.simplify(expr)
+          ExprUtils.simplify(expr.replaceVariables(parseContext))
         } catch (e: Exception) {
           logger.writeln(
             INFO,
@@ -318,6 +327,30 @@ class GenericPredPrecSerializer : PredPrecSerializer {
     return PredPrec.of(preds)
   }
 }
+
+/** Applies the replacements of the passes to an expression over the C variables. */
+@Suppress("UNCHECKED_CAST")
+fun <T : Type> Expr<T>.replaceVariables(parseContext: ParseContext): Expr<T> =
+  when (this) {
+    is RefExpr<T> ->
+      (parseContext.replacedVariables[decl as VarDecl<*>] as Expr<T>?)?.replaceVariables(
+        parseContext
+      ) ?: this
+    // the analysis sets the index in each state, starting from 0
+    is Dereference<*, *, T> -> withUniquenessExpr(Int(0)).map { it.replaceVariables(parseContext) }
+    is Reference<*, *> -> {
+      val target = expr.replaceVariables(parseContext)
+      val type = CComplexType.getType(expr, parseContext)
+      when {
+        type is CArray || type is CStruct -> target // its value is its address
+        target is Dereference<*, *, *> && target.offset.asConstantBigInteger()?.signum() == 0 ->
+          target.array
+        else -> throw UnsupportedOperationException("No address known for $expr")
+      }
+        as Expr<T>
+    }
+    else -> map { it.replaceVariables(parseContext) }
+  }
 
 fun Prec.unwrap(): Prec =
   when (this) {
