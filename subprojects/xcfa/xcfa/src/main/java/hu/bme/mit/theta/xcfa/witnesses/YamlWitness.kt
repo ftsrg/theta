@@ -34,6 +34,7 @@ val WitnessYamlConfig =
         strictMode = false,
         singleLineStringStyle = SingleLineStringStyle.SingleQuoted,
         multiLineStringStyle = MultiLineStringStyle.SingleQuoted,
+        codePointLimit = Int.MAX_VALUE,
       )
   )
 
