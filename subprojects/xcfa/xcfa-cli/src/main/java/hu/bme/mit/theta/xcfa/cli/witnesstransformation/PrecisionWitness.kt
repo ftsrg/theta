@@ -26,17 +26,17 @@ import hu.bme.mit.theta.common.logging.Logger.Level.INFO
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
-import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CPointer
 import hu.bme.mit.theta.xcfa.cli.params.CFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.utils.ExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.PredPrecSerializer
+import hu.bme.mit.theta.xcfa.cli.utils.YamlWitnessWriter
 import hu.bme.mit.theta.xcfa.cli.utils.replaceVariables
 import hu.bme.mit.theta.xcfa.toC
 import hu.bme.mit.theta.xcfa.witnesses.*
-import java.util.*
+import java.io.File
 import kotlin.collections.LinkedHashMap
 import kotlin.jvm.optionals.getOrDefault
 import kotlin.jvm.optionals.getOrNull
@@ -252,31 +252,14 @@ private fun Collection<VarDecl<*>>.withScope(parseContext: ParseContext) =
 fun VarDecl<*>.isInternal(parseContext: ParseContext): Boolean =
   parseContext.metadata.getMetadataValue(this.name, "cName").isEmpty
 
-private fun getMetadata(config: XcfaConfig<*, *>): Metadata {
-  val inputFile = config.inputConfig.input
-  return Metadata(
-    formatVersion = "2.2",
-    uuid = UUID.randomUUID().toString(),
-    creationTime = getIsoDate(),
-    producer =
-      Producer(
-        name = (System.getenv("VERIFIER_NAME") ?: "").ifEmpty { "Theta" },
-        version = (System.getenv("VERIFIER_VERSION") ?: "").ifEmpty { "no version found" },
-      ),
-    task =
-      Task(
-        inputFiles = listOf(inputFile?.name ?: "unknown"),
-        inputFileHashes =
-          mapOf(Pair(inputFile?.path ?: "unknown", createTaskHash(inputFile?.path ?: "unknown"))),
-        specification = config.inputConfig.property.inputProperty.ltl(Unit),
-        dataModel =
-          (config.frontendConfig.specConfig as? CFrontendConfig)?.architecture?.let {
-            if (it == ArchitectureConfig.ArchitectureType.ILP32) DataModel.ILP32 else DataModel.LP64
-          } ?: DataModel.ILP32,
-        language = Language.C,
-      ),
-  )
-}
+private fun getMetadata(config: XcfaConfig<*, *>): Metadata =
+  YamlWitnessWriter()
+    .getMetadata(
+      config.inputConfig.input ?: File("unknown"),
+      config.inputConfig.property.inputProperty.ltl(Unit),
+      (config.frontendConfig.specConfig as? CFrontendConfig)?.architecture,
+      formatVersion = "2.2",
+    )
 
 fun Iterable<VarDecl<*>>.filterInScope(
   scope: PrecisionScope,
