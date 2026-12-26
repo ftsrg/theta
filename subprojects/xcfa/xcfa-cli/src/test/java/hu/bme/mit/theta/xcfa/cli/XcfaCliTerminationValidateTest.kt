@@ -65,6 +65,7 @@ class XcfaCliTerminationValidateTest {
         Arguments.of("count-down.c", "count-down.loop.yml"),
         Arguments.of("count-down.c", "count-down.body.yml"),
         Arguments.of("bounded-count-down.c", "bounded-count-down.state.yml"),
+        Arguments.of("inlined-count-down.c", "inlined-count-down.yml"),
       )
 
     @JvmStatic
@@ -90,6 +91,7 @@ class XcfaCliTerminationValidateTest {
         Arguments.of("count-down.c", "count-down.no-statement.yml", listOf<String>()),
         Arguments.of("array-count-down.c", "array-count-down.memory.yml", listOf<String>()),
         Arguments.of("count-down.c", "count-down.loop.yml", listOf("--backend", "MDD")),
+        Arguments.of("inlined-count-down.c", "inlined-count-down.no-function.yml", listOf<String>()),
       )
   }
 

@@ -263,9 +263,21 @@ private fun getMetadata(config: XcfaConfig<*, *>): Metadata =
 fun Iterable<VarDecl<*>>.filterInScope(
   scope: PrecisionScope,
   parseContext: ParseContext,
+): List<VarDecl<*>> =
+  filterInScope(scope.functionName ?: scope.location?.function, scope.location, parseContext)
+
+/** The variables that the names in an expression at [location] of [function] refer to. */
+fun Iterable<VarDecl<*>>.filterInScope(
+  function: String?,
+  location: Location?,
+  parseContext: ParseContext,
 ): List<VarDecl<*>> {
-  val functionName = scope.functionName ?: scope.location?.function
-  val position = scope.location?.let { SourcePosition(it.line, (it.column ?: 1) - 1) }
+  val functionName =
+    function
+      ?: location
+        ?.let { firstOrNull { decl -> decl.scope(parseContext)?.contains(it) == true } }
+        ?.name
+        ?.substringBefore("::")
 
   // files may refer to variables that are not in scope, so these are only less preferred
   fun preference(varDecl: VarDecl<*>): Int {
@@ -273,19 +285,24 @@ fun Iterable<VarDecl<*>>.filterInScope(
     return when {
       "::" !in varDecl.name -> 2
       !varDecl.name.startsWith("$functionName::") -> 0
-      position == null || range == null || position in range -> 3
+      location == null || range == null || location in range -> 3
       else -> 1
     }
   }
 
   return groupBy { parseContext.metadata.getMetadataValue(it.name, "cName").getOrDefault(it.name) }
     .values
-    .map { vars -> vars.maxWith(compareBy({ preference(it) }, { it.name.split("::").size })) }
+    .map { vars ->
+      vars.asReversed().maxWith(compareBy({ preference(it) }, { it.name.split("::").size }))
+    }
 }
 
-private operator fun VariableScope.contains(position: SourcePosition): Boolean {
+/** Without a column, [location] can be anywhere on its line. */
+private operator fun VariableScope.contains(location: Location): Boolean {
   val order = compareBy(SourcePosition::line, SourcePosition::column)
-  return order.compare(start, position) <= 0 && order.compare(position, end) <= 0
+  val first = SourcePosition(location.line, location.column?.minus(1) ?: 0)
+  val last = SourcePosition(location.line, location.column?.minus(1) ?: Int.MAX_VALUE)
+  return order.compare(start, last) <= 0 && order.compare(first, end) <= 0
 }
 
 private fun merge(

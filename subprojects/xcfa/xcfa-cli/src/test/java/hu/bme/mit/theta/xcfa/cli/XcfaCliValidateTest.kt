@@ -248,6 +248,19 @@ class XcfaCliValidateTest {
     }
 
     @JvmStatic
+    fun invariantWitnesses(): Stream<Arguments> {
+      return Stream.of(
+        // `n` is also a parameter of an inlined function and a variable of an inner block
+        Arguments.of(
+          "/c/witness-validation/ambiguous-names.i",
+          "/c/witness-validation/ambiguous-names.witness.yml",
+          null,
+          "SafetyResult Safe",
+        )
+      )
+    }
+
+    @JvmStatic
     fun refusedWitnesses(): Stream<Arguments> {
       return Stream.of(
         // a waypoint that matches no program location
@@ -465,7 +478,7 @@ class XcfaCliValidateTest {
   }
 
   @ParameterizedTest
-  @MethodSource("multithreadedWitnesses", "functionReturnWitnesses")
+  @MethodSource("multithreadedWitnesses", "functionReturnWitnesses", "invariantWitnesses")
   fun testWitnessValidation(
     filePath: String,
     witnessPath: String,

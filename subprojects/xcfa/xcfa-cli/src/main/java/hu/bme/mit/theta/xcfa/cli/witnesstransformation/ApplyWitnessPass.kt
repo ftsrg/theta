@@ -224,7 +224,7 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
             false,
             false,
             NullLogger.getInstance(),
-            builder.getVars() + builder.parent.getVars().map { it.wrappedVar },
+            builder.varsInScope(loc),
           )
         for ((label, edge) in labelsOnEdges) {
           edgeToLabels
@@ -287,6 +287,14 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
 
     return builder
   }
+
+  /** Inlined functions can have variables with the same C name. */
+  private fun XcfaProcedureBuilder.varsInScope(location: Location) =
+    (getVars() + parent.getVars().map { it.wrappedVar }).filterInScope(
+      location.function,
+      location,
+      parseContext,
+    )
 
   private fun applyViolationWitness(builder: XcfaProcedureBuilder): XcfaProcedureBuilder {
     val instrumentation =
@@ -645,7 +653,7 @@ class ApplyWitnessPass(val parseContext: ParseContext, val witness: YamlWitness)
           false,
           false,
           NullLogger.getInstance(),
-          builder.getVars() + builder.parent.getVars().map { it.wrappedVar },
+          builder.varsInScope(loc),
         )
       }
 
