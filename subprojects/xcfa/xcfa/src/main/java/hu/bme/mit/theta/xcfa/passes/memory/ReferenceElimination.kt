@@ -555,16 +555,22 @@ class ReferenceElimination(
           if (touchedParams.isNotEmpty()) {
             touchedParams.map {
               val type = referredVars[it.first]!!.first.type
-              StmtLabel(
-                MemoryAssignStmt.create(
-                  Dereference(
-                    cast(referredVars[it.first]!!.first.ref, type),
-                    cast(CComplexType.getSignedLong(parseContext).nullValue, type),
-                    it.first.type,
-                  ),
-                  it.first.ref,
+              val cType = CComplexType.getType(it.first.ref, parseContext)
+              // An aggregate parameter's value is already the base of its (by-value) copy, which
+              // the rebound uses must address directly, see VarDecl.changeReferredVars.
+              if (cType is CStruct || cType is CArray)
+                AssignStmtLabel(referredVars[it.first]!!.first, cast(it.first.ref, type))
+              else
+                StmtLabel(
+                  MemoryAssignStmt.create(
+                    Dereference(
+                      cast(referredVars[it.first]!!.first.ref, type),
+                      cast(CComplexType.getSignedLong(parseContext).nullValue, type),
+                      it.first.type,
+                    ),
+                    it.first.ref,
+                  )
                 )
-              )
             }
           } else listOf()
         val newLabelOrder =

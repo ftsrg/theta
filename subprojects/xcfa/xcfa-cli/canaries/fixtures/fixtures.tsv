@@ -588,4 +588,6 @@ pointer_param_end_bound_bug.c	efficient	LP64	UNSAFE	a walk up to a one-past-the-
 memtrack_split_global_safe.c	efficient	LP64	SAFE:valid-memsafety	a global pointer split under multi still keeps its block from being lost	multi
 container_of_nested_member.c	efficient	LP64	SAFE	container_of from a struct-typed member reaches the enclosing struct (falls back from multi to flat)
 container_of_nested_member.c	efficient	LP64	FRONTEND-FAIL	viewing a pointer into a nested aggregate member as its parent type is refused under multi	multi
+struct_param_address_taken.c	efficient	LP64	SAFE	the address of a by-value struct parameter is its own copy
+struct_param_address_taken_bug.c	efficient	LP64	UNSAFE	a write through a by-value struct parameter's address is seen
 function_address_not_null.c	efficient	LP64	SAFE	a function's address is not NULL without indirect calls
