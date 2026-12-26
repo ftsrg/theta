@@ -733,6 +733,7 @@ class MemsafetyPass(private val property: XcfaProperty, private val parseContext
     if (
       !PtrSizeToMemoryPass.enabled ||
         FunctionIds.hasIndirectCall() ||
+        FunctionIds.getAll().isNotEmpty() ||
         labels.any { (edge, _) -> edge.getFlatLabels().any(::free) }
     )
       return null

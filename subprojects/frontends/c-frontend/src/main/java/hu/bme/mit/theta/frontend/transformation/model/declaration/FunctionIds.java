@@ -47,12 +47,7 @@ public final class FunctionIds {
         indirectCallPresent = false;
     }
 
-    /**
-     * Records that the program calls through a function pointer. Function ids are only ever
-     * dispatched on by such a call, so a program without one needs no id variables at all and is
-     * left completely unchanged (a function's address may also be taken merely to hand it to
-     * pthread_create, which resolves it by name).
-     */
+    /** Records that the program calls through a function pointer. */
     public static void markIndirectCall() {
         indirectCallPresent = true;
     }

@@ -441,12 +441,9 @@ class FrontendXcfaBuilder(
     // silently overwrote the global. That is a wrong-`false` on programs with no pointers in sight.
     builder.metaData[ALLOCATION_STATIC_BASE_LIMIT] = staticBaseCursor
     // A function whose address is taken gets a variable holding its id, so that assigning it to a
-    // function pointer (`fp = f`) stores the id that FunctionPointerCallsPass dispatches on. This
-    // is
-    // only needed when the program actually calls through a function pointer -- taking a function's
-    // address merely to pass it to pthread_create resolves it by name -- so programs without
-    // indirect calls are left completely unchanged.
-    if (FunctionIds.hasIndirectCall()) {
+    // function pointer (`fp = f`) stores the id that FunctionPointerCallsPass dispatches on. Needed
+    // even without indirect calls: comparing such a pointer with NULL or another must still see it.
+    run {
       // Keyed by variable so that a name reached through both lists (or declared twice) is
       // initialised exactly once -- adding the same global twice is not idempotent.
       val idVars = LinkedHashMap<VarDecl<*>, Int>()
