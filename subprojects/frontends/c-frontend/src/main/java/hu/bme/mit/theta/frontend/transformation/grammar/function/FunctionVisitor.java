@@ -298,6 +298,56 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
     }
 
     /**
+     * The loop at the label of {@code ctx}, if only {@code goto} statements can form it: null if a
+     * loop statement follows, or if other paths lead to the next statement as well.
+     */
+    private CGotoLoop gotoLoopAt(CParser.IdentifierStatementContext ctx) {
+        String lastLabel = ctx.Identifier().getText();
+        ParserRuleContext item = ctx.blockItem();
+        while (item != null) {
+            if (item instanceof CParser.IdentifierStatementContext label) {
+                lastLabel = label.Identifier().getText();
+                item = label.blockItem();
+            } else if (item instanceof CParser.IterationStatementContext) {
+                return null;
+            } else if (item.start.getText().equals(";")) {
+                item = nextInBlock(item);
+            } else if (item.getChildCount() == 1
+                    && item.getChild(0) instanceof ParserRuleContext child) {
+                item = child;
+            } else {
+                final CGotoLoop loop =
+                        new CGotoLoop(ctx.Identifier().getText(), lastLabel, parseContext);
+                recordMetadataCommon(item, loop);
+                return loop;
+            }
+        }
+        return null;
+    }
+
+    /** What follows {@code item} in its block or in the blocks around it, or null. */
+    private static ParserRuleContext nextInBlock(ParserRuleContext item) {
+        for (ParserRuleContext inner = item; inner != null; inner = inner.getParent()) {
+            if (inner instanceof CParser.IterationStatementContext
+                    || inner instanceof CParser.SelectionStatementContext) {
+                return null;
+            }
+            if (inner.getParent() instanceof CParser.BlockItemListContext block) {
+                final int next = block.blockItem().indexOf(inner) + 1;
+                if (next < block.blockItem().size()) {
+                    return block.blockItem(next);
+                }
+            }
+        }
+        return null;
+    }
+
+    private void recordLoop(CLoop loop, Map<String, VarDecl<?>> variablesAtGuard) {
+        loop.setVariablesAtGuard(variablesAtGuard);
+        parseContext.getLoops().get(currentFunction).add(loop);
+    }
+
+    /**
      * Records that {@code varDecl} names a stack object whose lifetime ends with the current scope.
      */
     /**
@@ -1008,6 +1058,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         pushScope(Tuple2.of(funcDecl.getName(), new LinkedHashMap<>()));
         functionScoped.clear();
         currentFunction = funcDecl.getName();
+        parseContext.getLoops().put(currentFunction, new ArrayList<>());
         flatVariables.clear();
         functionNameCounts.clear();
         for (CDeclaration functionParam : funcDecl.getFunctionParams()) {
@@ -1081,6 +1132,8 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
     @Override
     public CStatement visitIdentifierStatement(CParser.IdentifierStatementContext ctx) {
         labelScopes.put(ctx.Identifier().getText(), new ArrayList<>(lifetimes));
+        final CGotoLoop loop = gotoLoopAt(ctx);
+        if (loop != null) recordLoop(loop, variablesInScope());
         CStatement statement = ctx.blockItem().accept(this);
         CCompound compound = new CCompound(parseContext);
         compound.addCStatement(statement);
@@ -1222,7 +1275,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         body = withScopeReleases(body);
         CStatement guard = inFullExpression(ctx.expression(), () -> ctx.expression().accept(this));
         CWhile cWhile = new CWhile(body, guard, parseContext);
-        cWhile.setVariablesAtGuard(variablesAtGuard);
+        recordLoop(cWhile, variablesAtGuard);
         recordMetadata(ctx, cWhile);
         popScope();
         return cWhile;
@@ -1246,7 +1299,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         body = withScopeReleases(body);
         CStatement guard = inFullExpression(ctx.expression(), () -> ctx.expression().accept(this));
         CDoWhile cDoWhile = new CDoWhile(body, guard, parseContext);
-        cDoWhile.setVariablesAtGuard(variablesAtGuard);
+        recordLoop(cDoWhile, variablesAtGuard);
         recordMetadata(ctx, cDoWhile);
         popScope();
         return cDoWhile;
@@ -1296,7 +1349,7 @@ public class FunctionVisitor extends IncludeHandlingCBaseVisitor<CStatement> {
         body = withScopeReleases(body);
         popScope();
         CFor cFor = new CFor(body, init, test, incr, parseContext);
-        cFor.setVariablesAtGuard(variablesAtGuard);
+        recordLoop(cFor, variablesAtGuard);
         recordMetadata(ctx, cFor);
         final CStatement released = withScopeReleases(cFor);
         popScope();

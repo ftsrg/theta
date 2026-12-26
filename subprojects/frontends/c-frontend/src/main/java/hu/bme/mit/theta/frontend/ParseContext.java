@@ -22,6 +22,7 @@ import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArithmeticTyp
 import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.MemoryModelType;
 import hu.bme.mit.theta.frontend.transformation.CStmtCounter;
 import hu.bme.mit.theta.frontend.transformation.grammar.preprocess.ArithmeticTrait;
+import hu.bme.mit.theta.frontend.transformation.model.statements.CLoop;
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray;
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CStruct;
 import java.math.BigInteger;
@@ -31,6 +32,7 @@ import java.util.Deque;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -144,6 +146,13 @@ public class ParseContext {
 
     public Map<VarDecl<?>, Expr<?>> getReplacedVariables() {
         return replacedVariables;
+    }
+
+    private final Map<String, List<CLoop>> loops = new LinkedHashMap<>();
+
+    /** The loops in the C code of each function. */
+    public Map<String, List<CLoop>> getLoops() {
+        return loops;
     }
 
     public boolean isAddressReuseObservable() {

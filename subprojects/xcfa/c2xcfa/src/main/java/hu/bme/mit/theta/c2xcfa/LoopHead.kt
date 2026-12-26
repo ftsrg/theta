@@ -20,10 +20,10 @@ import hu.bme.mit.theta.frontend.transformation.model.statements.CStatement
 
 /**
  * A C loop, marking the locations where its controlling expression is evaluated, or where this
- * evaluation starts if it has side effects. Inlining copies the marker with the location metadata,
- * so the states of all marked locations together describe every evaluation. When a pass removes or
- * unrolls a marked location, evaluations may pass through unmarked ones, so the loop is no longer
- * [complete].
+ * evaluation starts if it has side effects. A loop of `goto` statements marks its label. Inlining
+ * copies the marker with the location metadata, so the states of all marked locations together
+ * describe every evaluation. When a pass removes or unrolls a marked location, evaluations may pass
+ * through unmarked ones, so the loop is no longer [complete].
  */
 class LoopHead(
   val loop: CStatement,

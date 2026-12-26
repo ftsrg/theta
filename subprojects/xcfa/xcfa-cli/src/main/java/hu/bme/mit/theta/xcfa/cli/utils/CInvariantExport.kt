@@ -46,6 +46,7 @@ import hu.bme.mit.theta.core.type.inttype.IntExprs.Leq
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Mul
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.frontend.transformation.model.statements.CGotoLoop
 import hu.bme.mit.theta.xcfa.ExactCPrinter
 import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.model.InvokeLabel
@@ -167,7 +168,9 @@ private fun loopInvariant(
   return ContentItem(
     invariant =
       Invariant(
-        type = InvariantType.LOOP_INVARIANT,
+        type =
+          if (head.loop is CGotoLoop) InvariantType.LOCATION_INVARIANT
+          else InvariantType.LOOP_INVARIANT,
         location =
           Location(
             fileName = inputFile.name,

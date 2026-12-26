@@ -85,6 +85,7 @@ import hu.bme.mit.theta.frontend.transformation.model.types.simple.CSimpleTypeFa
 import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.model.*
 import hu.bme.mit.theta.xcfa.passes.CPasses
+import hu.bme.mit.theta.xcfa.passes.loopHeads
 import hu.bme.mit.theta.xcfa.passes.memory.FlatMemoryPass
 import hu.bme.mit.theta.xcfa.passes.memory.UnsupportedPointerSplitException
 import hu.bme.mit.theta.xcfa.utils.ALLOCATION_STATIC_BASE_LIMIT
@@ -94,6 +95,7 @@ import hu.bme.mit.theta.xcfa.utils.SubObjects
 import hu.bme.mit.theta.xcfa.utils.asConstantBigInteger
 import hu.bme.mit.theta.xcfa.utils.dereferences
 import hu.bme.mit.theta.xcfa.utils.getFlatLabels
+import hu.bme.mit.theta.xcfa.utils.strongLiveVars
 import java.math.BigInteger
 import java.util.IdentityHashMap
 
@@ -594,7 +596,27 @@ class FrontendXcfaBuilder(
       val epilogueEnd = epilogue.accept(this, ParamPack(builder, exit, null, null, ret))
       builder.addEdge(XcfaEdge(epilogueEnd, ret, metadata = getMetadata(function)))
     }
+    parseContext.loops[builder.name]?.let { markGotoLoops(it, builder) }
     return builder
+  }
+
+  /** Gives each loop of `goto` statements a [LoopHead], and removes the other labels. */
+  private fun markGotoLoops(loops: MutableList<CLoop>, builder: XcfaProcedureBuilder) {
+    if (loops.none { it is CGotoLoop }) return
+    val heads = builder.loopHeads.map { it.name }.toSet()
+    val lastLabels = HashSet<String>()
+    loops.removeIf { it is CGotoLoop && (it.label !in heads || !lastLabels.add(it.lastLabel)) }
+    val gotoLoops = loops.filterIsInstance<CGotoLoop>()
+    if (gotoLoops.isEmpty()) return
+    val live = strongLiveVars(builder)
+    for (loop in gotoLoops) {
+      val location = checkNotNull(locationLut[loop.lastLabel])
+      addLoopHead(loop, loop.variablesAtGuard, location, builder)
+      // such loops often see every variable of a function, but only live ones matter there
+      val liveAtHead = live.getValue(location)
+      loop.variablesAtGuard =
+        loop.variablesAtGuard.filterValues { "::" !in it.name || it in liveAtHead }
+    }
   }
 
   /**
