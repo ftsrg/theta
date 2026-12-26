@@ -313,6 +313,37 @@ class XcfaOcCheckerTest {
     Assertions.assertEquals(verdict, actual)
   }
 
+  /** Two initial writes to one location under weak memory models. */
+  @ParameterizedTest
+  @CsvSource(
+    "/53init_writes_unsafe.c,TSO,multi,UNSAFE",
+    "/53init_writes_unsafe.c,PSO,multi,UNSAFE",
+    "/53init_writes_unsafe.c,WSC,multi,UNSAFE",
+    "/53init_writes_unsafe.c,RC11,multi,UNSAFE",
+  )
+  fun testWeakMemoryModels(
+    program: String,
+    ocMemoryModel: XcfaOcMemoryConsistencyModel,
+    memoryModel: MemoryModelType,
+    verdict: String,
+  ) {
+    val result =
+      check(
+        program,
+        property,
+        OcDecisionProcedureType.IDL,
+        memoryModel = memoryModel,
+        ocMemoryModel = ocMemoryModel,
+      )
+    val actual =
+      when {
+        result.isSafe -> "SAFE"
+        result.isUnsafe -> "UNSAFE"
+        else -> "UNKNOWN"
+      }
+    Assertions.assertEquals(verdict, actual)
+  }
+
   /** A write under a guard bounding its value, like `if (n >= 0) head = n`, writes only those. */
   @ParameterizedTest
   @CsvSource("/49guarded_write_safe.c,true", "/49guarded_write_unsafe.c,false")

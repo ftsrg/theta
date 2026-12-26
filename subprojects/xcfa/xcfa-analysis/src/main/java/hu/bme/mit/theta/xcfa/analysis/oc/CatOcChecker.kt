@@ -317,6 +317,9 @@ internal class CatOcChecker(
 
     private fun initial(e: E) = tid.getValue(e) < 0 && e.pid !in isolated
 
+    private fun initialInOrder(a: E, b: E) =
+      initial(a) && initial(b) && idx.getValue(a) < idx.getValue(b)
+
     /** The coherence order: a strict total order of the writes of each memory cell. */
     private val co: Map<Pair<E, E>, Expr<BoolType>> by lazy {
       val result = HashMap<Pair<E, E>, Expr<BoolType>>()
@@ -362,7 +365,8 @@ internal class CatOcChecker(
               when {
                 a.clkId != b.clkId -> solver.add(Imply(cond, Lt(c(a), c(b))))
                 // an atomic unit is indivisible: only its own order holds within it
-                a == b || po(a, b) !is TrueExpr -> solver.add(not(cond))
+                // the initial writes, each its own thread, execute in index order
+                a == b || po(a, b) !is TrueExpr && !initialInOrder(a, b) -> solver.add(not(cond))
               }
             }
           }
