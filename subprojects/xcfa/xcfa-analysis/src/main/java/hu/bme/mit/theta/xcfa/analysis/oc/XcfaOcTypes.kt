@@ -101,6 +101,9 @@ internal class XcfaEvent(
   /** A write that may not happen while the events program-order after it do. */
   var conditional: Boolean = false
 
+  /** An access of a mutex's ownership cell stored in memory, which locking synchronizes on. */
+  var mutexCell: Boolean = false
+
   /** A memory access that may access atomic data (which has no access mode). */
   var atomicCell: Boolean = false
 

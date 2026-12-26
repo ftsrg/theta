@@ -906,6 +906,7 @@ internal class XcfaToEventGraph(
         }
       val e = E(const, type, guard, pid, edge, clkId, array, offset)
       e.inAtomicBlock = atomicBlock != null
+      e.mutexCell = parseContext.isMutexGhostMemoryBase(deref.array)
       e.raceCandidate =
         property == DATA_RACE &&
           !inLibraryCall &&

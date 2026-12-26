@@ -313,7 +313,7 @@ class XcfaOcCheckerTest {
     Assertions.assertEquals(verdict, actual)
   }
 
-  /** Initial writes and allocations on a branch under weak memory models. */
+  /** Initial writes, allocations on a branch and heap mutexes under weak memory models. */
   @ParameterizedTest
   @CsvSource(
     "/53init_writes_unsafe.c,TSO,multi,UNSAFE",
@@ -321,6 +321,8 @@ class XcfaOcCheckerTest {
     "/53init_writes_unsafe.c,WSC,multi,UNSAFE",
     "/53init_writes_unsafe.c,RC11,multi,UNSAFE",
     "/54malloc_on_branch_safe.c,RC11,multi,SAFE",
+    "/55heap_mutex_mp_safe.c,RC11,flat,SAFE",
+    "/55heap_mutex_mp_safe.c,TSO,flat,SAFE",
   )
   fun testWeakMemoryModels(
     program: String,

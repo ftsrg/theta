@@ -127,6 +127,7 @@ public class ParseContext {
     private FlatAddressSpace flatAddressSpace = new FlatAddressSpace();
     // ghost memory base -> the value of its cells that nothing wrote
     private final Map<Expr<?>, Expr<?>> ghostMemoryBases = new LinkedHashMap<>();
+    private final Set<Expr<?>> mutexGhostMemoryBases = new LinkedHashSet<>();
 
     // Members accessed anywhere in the program, keyed by their (structurally compared) type.
     private final Map<CStruct, Set<String>> accessedMembers = new LinkedHashMap<>();
@@ -328,6 +329,17 @@ public class ParseContext {
      */
     public Expr<?> getGhostMemoryInitialValue(Expr<?> base) {
         return ghostMemoryBases.get(base);
+    }
+
+    /**
+     * Records that the ghost cells at [base] hold mutex ownership, which locking synchronizes on.
+     */
+    public void markMutexGhostMemoryBase(Expr<?> base) {
+        mutexGhostMemoryBases.add(base);
+    }
+
+    public boolean isMutexGhostMemoryBase(Expr<?> base) {
+        return mutexGhostMemoryBases.contains(base);
     }
 
     /** Records that every cell of the object at base id [base] is `_Atomic`. */

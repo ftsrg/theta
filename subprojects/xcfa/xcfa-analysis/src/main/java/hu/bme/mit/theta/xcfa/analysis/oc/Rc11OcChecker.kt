@@ -87,7 +87,8 @@ internal fun c11Modes(xcfa: XCFA): (E) -> C11Mode {
       tags.isNotEmpty() ->
         C11Mode(tags.all { it.acquire }, tags.all { it.release }, tags.all { it.sc })
       e.pid == 0 && e.edge.source.initial -> C11Mode.RLX
-      SYNC_FLAGS.any { v.name.startsWith(it) } || v.name.startsWith(MUTEX_FLAG) -> C11Mode.ACQ_REL
+      SYNC_FLAGS.any { v.name.startsWith(it) } || v.name.startsWith(MUTEX_FLAG) || e.mutexCell ->
+        C11Mode.ACQ_REL
       v in atomics -> C11Mode.SC
       else -> C11Mode.RLX
     }

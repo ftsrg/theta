@@ -179,7 +179,9 @@ class PtrSizeToMemoryPass(private val parseContext: ParseContext) : ProcedurePas
       }
     val sizeGhosts = ghosts.keys.toSet()
     mutexes.keys.forEach {
-      ghosts[it as VarDecl<ArrayType<*, *>>] = pointerType.getValue("${ghosts.size + 1}")
+      val base = pointerType.getValue("${ghosts.size + 1}")
+      ghosts[it as VarDecl<ArrayType<*, *>>] = base
+      parseContext.markMutexGhostMemoryBase(base)
     }
     initialValues =
       ghosts.keys.associateWith { ghost: VarDecl<ArrayType<*, *>> ->
