@@ -334,7 +334,8 @@ class FrontendXcfaBuilder(
   /**
    * Builds [guard] up to its decision and returns where the decision is taken. If every path there
    * neither blocks nor writes a variable in scope at the loop, the states at that location are the
-   * states where the guard is evaluated, so it gets a [LoopHead].
+   * states where the guard is evaluated, so it gets a [LoopHead]. Otherwise, the location where the
+   * evaluation starts gets it.
    */
   private fun buildLoopGuard(
     loop: CStatement,
@@ -343,13 +344,29 @@ class FrontendXcfaBuilder(
     param: ParamPack,
   ): XcfaLocation {
     val testEnd = buildWithoutPostStatement(guard, param)
-    if (!isTransparent(param.lastLoc, testEnd, variablesAtGuard.values.toSet())) return testEnd
+    val transparent = isTransparent(param.lastLoc, testEnd, variablesAtGuard.values.toSet())
+    val location = if (transparent) testEnd else param.lastLoc
+    val head = addLoopHead(loop, variablesAtGuard, location, param.builder)
+    return if (transparent) head else testEnd
+  }
+
+  /** Adds a location with a [LoopHead] between [location] and the edges that leave it. */
+  private fun addLoopHead(
+    loop: CStatement,
+    variablesAtGuard: Map<String, VarDecl<*>>,
+    location: XcfaLocation,
+    builder: XcfaProcedureBuilder,
+  ): XcfaLocation {
     val metadata =
       (getMetadata(loop) as CMetaData).copy(
-        loopHead = LoopHead(loop, variablesAtGuard, param.builder.name)
+        loopHead = LoopHead(loop, variablesAtGuard, builder.name)
       )
-    val head = getAnonymousLoc(param.builder, metadata = metadata)
-    param.builder.addEdge(XcfaEdge(testEnd, head, metadata = EmptyMetaData))
+    val head = getAnonymousLoc(builder, metadata = metadata)
+    for (edge in location.outgoingEdges.toList()) {
+      builder.removeEdge(edge)
+      builder.addEdge(edge.withSource(head))
+    }
+    builder.addEdge(XcfaEdge(location, head, metadata = EmptyMetaData))
     return head
   }
 
