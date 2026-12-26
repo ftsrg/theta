@@ -379,8 +379,16 @@ internal class Rc11OcChecker(
       if (v == C11_FENCE) continue
       val evs = byPid.values.flatten()
       // a single thread's accesses are coherent by program order, unless a write may not happen
-      // or the location is memory, whose reads may read from any write of a potentially same cell
-      if (byPid.size < 2 && evs.none { it.conditional || it.array != null }) continue
+      // (a failed compare-exchange, or one on a branch: a read after the merge may read from an
+      // earlier write) or the location is memory, whose reads may read from any write of a
+      // potentially same cell
+      if (
+        byPid.size < 2 &&
+          evs.none {
+            it.conditional || it.array != null || it.type == WRITE && it.guard.isNotEmpty()
+          }
+      )
+        continue
       val writes = evs.filter { it.type == WRITE }
       val d = HashMap<E, ConstDecl<IntType>>()
       fun d(e: E) = d.getOrPut(e) { clock("d_${d.size}") }.ref
