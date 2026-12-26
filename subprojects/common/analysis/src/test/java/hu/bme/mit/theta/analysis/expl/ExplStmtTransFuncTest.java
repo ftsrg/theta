@@ -123,6 +123,24 @@ public class ExplStmtTransFuncTest {
     }
 
     @Test
+    public void testManyValuesOfOneVariableKeepTheOthers() {
+        final ExplStmtTransFunc transFunc = ExplStmtTransFunc.create(solver, 1);
+        final ExplPrec prec = ExplPrec.of(ImmutableSet.of(x, y));
+        final List<Stmt> stmts = new ArrayList<>();
+        stmts.add(Havoc(x));
+        stmts.add(Assume(BoolExprs.And(Leq(Int(0), x.getRef()), Leq(x.getRef(), Int(2)))));
+        stmts.add(Assign(y, Add(Mul(x.getRef(), Int(0)), Int(1))));
+        stmts.add(Assume(Lt(y.getRef(), Add(x.getRef(), Int(2)))));
+
+        final Collection<? extends ExplState> succStates =
+                transFunc.getSuccStates(ExplState.top(), stmts, prec);
+
+        final ExplState expectedState =
+                ExplState.of(ImmutableValuation.builder().put(y, Int(1)).build());
+        Assertions.assertEquals(List.of(expectedState), List.copyOf(succStates));
+    }
+
+    @Test
     public void testFpNan() {
         final VarDecl<FpType> f = Var("f", FpType.of(8, 24));
         final ExplStmtTransFunc transFunc = ExplStmtTransFunc.create(solver, 0);

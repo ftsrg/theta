@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,21 +18,26 @@ package hu.bme.mit.theta.analysis.expl;
 import static com.google.common.base.Preconditions.checkArgument;
 import static com.google.common.base.Preconditions.checkNotNull;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.And;
+import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Not;
 import static java.util.Collections.singleton;
 
 import hu.bme.mit.theta.analysis.TransFunc;
 import hu.bme.mit.theta.analysis.expl.StmtApplier.ApplyResult;
 import hu.bme.mit.theta.analysis.expr.ExprStates;
 import hu.bme.mit.theta.analysis.expr.StmtAction;
+import hu.bme.mit.theta.core.model.ImmutableValuation;
 import hu.bme.mit.theta.core.model.MutableValuation;
+import hu.bme.mit.theta.core.model.Valuation;
 import hu.bme.mit.theta.core.stmt.Stmt;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
+import hu.bme.mit.theta.core.utils.PathUtils;
 import hu.bme.mit.theta.core.utils.StmtUnfoldResult;
 import hu.bme.mit.theta.core.utils.StmtUtils;
 import hu.bme.mit.theta.core.utils.indexings.VarIndexing;
 import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory;
 import hu.bme.mit.theta.solver.Solver;
+import hu.bme.mit.theta.solver.utils.WithPushPop;
 import java.util.Collection;
 import java.util.List;
 
@@ -61,18 +66,14 @@ public final class ExplStmtTransFunc implements TransFunc<ExplState, StmtAction,
     Collection<ExplState> getSuccStates(
             final ExplState state, final List<Stmt> stmts, final ExplPrec prec) {
         final MutableValuation val = MutableValuation.copyOf(state);
-        boolean triedSolver = false;
 
         for (int i = 0; i < stmts.size(); i++) {
             final Stmt stmt = stmts.get(i);
-            final ApplyResult applyResult = StmtApplier.apply(stmt, val, triedSolver);
-
-            assert !triedSolver || applyResult != ApplyResult.BOTTOM;
+            final ApplyResult applyResult = StmtApplier.apply(stmt, val, false);
 
             if (applyResult == ApplyResult.BOTTOM) {
                 return singleton(ExplState.bottom());
             } else if (applyResult == ApplyResult.FAILURE) {
-                triedSolver = true;
                 final List<Stmt> remainingStmts = stmts.subList(i, stmts.size());
                 final StmtUnfoldResult toExprResult =
                         StmtUtils.toExpr(remainingStmts, VarIndexingFactory.indexing(0));
@@ -90,13 +91,45 @@ public final class ExplStmtTransFunc implements TransFunc<ExplState, StmtAction,
                 } else if (maxSuccToEnumerate == 0 || succStates.size() <= maxSuccToEnumerate) {
                     return succStates;
                 } else {
-                    final ApplyResult reapplyResult = StmtApplier.apply(stmt, val, true);
-                    assert reapplyResult == ApplyResult.SUCCESS;
+                    return singleton(getCommonState(expr, nextIdx, succStates));
                 }
             }
         }
 
         final ExplState abstracted = prec.createState(val);
         return singleton(abstracted);
+    }
+
+    /**
+     * The values that all successors have in common, given some of the successors. Otherwise, a
+     * variable with many values would also hide the values of the other variables.
+     */
+    private ExplState getCommonState(
+            final Expr<BoolType> expr,
+            final VarIndexing nextIdx,
+            final Collection<ExplState> someStates) {
+        ExplState common = someStates.stream().reduce(ExplStmtTransFunc::intersect).orElseThrow();
+        try (WithPushPop wpp = new WithPushPop(solver)) {
+            solver.add(PathUtils.unfold(expr, 0));
+            while (!common.getDecls().isEmpty()) {
+                solver.add(Not(PathUtils.unfold(common.toExpr(), nextIdx)));
+                if (solver.check().isUnsat()) {
+                    break;
+                }
+                final Valuation model = PathUtils.extractValuation(solver.getModel(), nextIdx);
+                common = intersect(common, ExplState.of(model));
+            }
+        }
+        return common;
+    }
+
+    private static ExplState intersect(final ExplState state1, final ExplState state2) {
+        final ImmutableValuation.Builder builder = ImmutableValuation.builder();
+        for (final var entry : state1.toMap().entrySet()) {
+            if (entry.getValue().equals(state2.toMap().get(entry.getKey()))) {
+                builder.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return ExplState.of(builder.build());
     }
 }
