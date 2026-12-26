@@ -46,6 +46,7 @@ import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverStatus
 import hu.bme.mit.theta.xcfa.model.StmtLabel
 import hu.bme.mit.theta.xcfa.model.XCFA
+import hu.bme.mit.theta.xcfa.utils.MALLOC_VAR_NAME
 import hu.bme.mit.theta.xcfa.utils.collectVarsWithAccessType
 import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import hu.bme.mit.theta.xcfa.utils.isRead
@@ -122,7 +123,19 @@ internal fun rc11Inexact(events: Collection<E>, tags: String?, access: (E) -> C1
  * edge is not atomic with it (`x = x + 1`).
  */
 private fun unblockedRmw(r: E, access: (E) -> C11Mode): Boolean =
-  r.type == READ && !r.inAtomicBlock && access(r).sc
+  r.type == READ && !r.rmwAtomic && access(r).sc
+
+/**
+ * Whether a write of the variable of [this] in its edge is atomic with it: in an atomic block, or
+ * on a counter of Theta's own (allocation, thread id), whose edges are atomic by design.
+ */
+private val E.rmwAtomic: Boolean
+  get() =
+    inAtomicBlock ||
+      array == null &&
+        const.varDecl.name.let { it.startsWith(THETA_PREFIX) || it == MALLOC_VAR_NAME }
+
+private const val THETA_PREFIX = "__theta_"
 
 /** Whether the edge of [e] reads [v] other than into the snapshot of a spin loop write. */
 private fun programRead(e: E, v: VarDecl<*>): Boolean =
