@@ -211,8 +211,9 @@ internal class OcWindow(
       edge.source.name == "${s}_$pid" && edge.target.name == "${t}_$pid"
     }
 
-  /** The instance whose window procedure is [name]. */
-  fun instanceOf(name: String?): Instance? = instances.find { it.windowName == name }
+  /** The instance whose window procedure is [name], possibly suffixed by the event graph pid. */
+  fun instanceOf(name: String?): Instance? =
+    instances.find { it.windowName == name?.substringBefore('[') }
 
   private fun instance(procedure: XcfaProcedure, parent: Instance?): Instance {
     if (instances.size >= 32) throw WindowUnsupported("too many thread instances")
