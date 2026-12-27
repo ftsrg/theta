@@ -46,6 +46,8 @@ import hu.bme.mit.theta.core.type.inttype.IntExprs.Leq
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Mul
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.frontend.transformation.model.statements.CGotoLoop
+import hu.bme.mit.theta.frontend.transformation.model.statements.CStatement
 import hu.bme.mit.theta.xcfa.ExactCPrinter
 import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
 import hu.bme.mit.theta.xcfa.model.InvokeLabel
@@ -162,24 +164,24 @@ private fun loopInvariant(
       ?: conjunction(common).takeIf { common.isNotEmpty() && it.length <= MAX_LENGTH }
       ?: return null
 
-  val loop = head.loop
-  if (loop.lineNumberStart <= 0 || loop.colNumberStart < 0) return null
+  val location = head.loop.toLocation(inputFile.name, head.functionName) ?: return null
   return ContentItem(
     invariant =
       Invariant(
-        type = InvariantType.LOOP_INVARIANT,
-        location =
-          Location(
-            fileName = inputFile.name,
-            line = loop.lineNumberStart,
-            column = loop.colNumberStart + 1,
-            function = head.functionName,
-          ),
+        type =
+          if (head.loop is CGotoLoop) InvariantType.LOCATION_INVARIANT
+          else InvariantType.LOOP_INVARIANT,
+        location = location,
         value = value,
         format = Format.C_EXPRESSION,
       )
   )
 }
+
+/** The position of a loop as other tools expect it, or null if it is unknown. */
+internal fun CStatement.toLocation(fileName: String?, functionName: String): Location? =
+  if (lineNumberStart <= 0 || colNumberStart < 0) null
+  else Location(fileName, lineNumberStart, colNumberStart + 1, functionName)
 
 /** A linear integer term: the sum of its coefficients times their variables, plus a constant. */
 private data class Linear(val coefficients: Map<VarDecl<*>, BigInteger>, val constant: BigInteger) {

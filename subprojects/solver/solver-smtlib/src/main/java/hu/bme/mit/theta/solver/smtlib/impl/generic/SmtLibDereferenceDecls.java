@@ -25,6 +25,7 @@ import hu.bme.mit.theta.core.type.inttype.IntType;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -51,10 +52,13 @@ public final class SmtLibDereferenceDecls {
 
     /** The canonical {@code deref} function declaration for one dereference's signature. */
     public static ConstDecl<?> funcDecl(final Dereference<?, ?, ?> deref) {
-        final Type arrayType = deref.getArray().getType();
-        final Type offsetType = deref.getOffset().getType();
+        return funcDecl(deref.getArray().getType(), deref.getOffset().getType(), deref.getType());
+    }
+
+    /** The canonical {@code deref} function declaration for a signature. */
+    public static ConstDecl<?> funcDecl(
+            final Type arrayType, final Type offsetType, final Type resultType) {
         final Type indexType = IntType.getInstance();
-        final Type resultType = deref.getType();
         return CACHE.computeIfAbsent(
                 List.of(arrayType, offsetType, indexType, resultType),
                 key -> {
@@ -72,6 +76,14 @@ public final class SmtLibDereferenceDecls {
                                             mangle(resultType));
                     return Decls.Const(name, funcType);
                 });
+    }
+
+    /** The result type if [decl] is a canonical {@code deref} function declaration. */
+    public static Optional<Type> resultTypeOf(final ConstDecl<?> decl) {
+        return CACHE.entrySet().stream()
+                .filter(entry -> entry.getValue().equals(decl))
+                .map(entry -> entry.getKey().getLast())
+                .findAny();
     }
 
     /** The canonical function declarations of every dereference appearing in [expr]. */

@@ -57,6 +57,7 @@ import hu.bme.mit.theta.core.type.fptype.FpAddExpr;
 import hu.bme.mit.theta.core.type.fptype.FpDivExpr;
 import hu.bme.mit.theta.core.type.fptype.FpEqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpFromBvExpr;
+import hu.bme.mit.theta.core.type.fptype.FpFromIeeeBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpGeqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpGtExpr;
 import hu.bme.mit.theta.core.type.fptype.FpIsInfiniteExpr;
@@ -78,6 +79,7 @@ import hu.bme.mit.theta.core.type.fptype.FpSqrtExpr;
 import hu.bme.mit.theta.core.type.fptype.FpSubExpr;
 import hu.bme.mit.theta.core.type.fptype.FpToBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpToFpExpr;
+import hu.bme.mit.theta.core.type.fptype.FpToIeeeBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpType;
 import hu.bme.mit.theta.core.type.functype.FuncType;
 import hu.bme.mit.theta.core.type.inttype.IntDivExpr;
@@ -199,6 +201,15 @@ final class Z3TermTransformer {
         this.addFunc("bvsmod", this.exprBinaryOperator(BvSModExpr::create));
         this.addFunc("bvurem", this.exprBinaryOperator(BvURemExpr::create));
         this.addFunc("bvsrem", this.exprBinaryOperator(BvSRemExpr::create));
+        // Z3-internal division and remainder, which differ only in how they handle a zero divisor
+        this.addFunc("bvudiv_i", this.exprBinaryOperator(BvUDivExpr::create));
+        this.addFunc("bvsdiv_i", this.exprBinaryOperator(BvSDivExpr::create));
+        this.addFunc("bvsmod_i", this.exprBinaryOperator(BvSModExpr::create));
+        this.addFunc("bvurem_i", this.exprBinaryOperator(BvURemExpr::create));
+        this.addFunc("bvsrem_i", this.exprBinaryOperator(BvSRemExpr::create));
+        // Z3-internal name for the IEEE bits of a floating-point value
+        this.addFunc(
+                "bv_wrap", this.exprUnaryOperator(op -> FpToIeeeBvExpr.of(TypeUtils.castFp(op))));
         this.addFunc("bvor", this.exprMultiaryOperator(BvOrExpr::create));
         this.addFunc("bvand", this.exprMultiaryOperator(BvAndExpr::create));
         this.addFunc("bvxor", this.exprMultiaryOperator(BvXorExpr::create));
@@ -376,8 +387,14 @@ final class Z3TermTransformer {
                             (Expr<BvType>) this.transform(term.getArgs()[1], model, vars);
                     Expr<BvType> op3 =
                             (Expr<BvType>) this.transform(term.getArgs()[2], model, vars);
-                    return FpLitExpr.of(
-                            ((BvLitExpr) op1).getValue()[0], (BvLitExpr) op2, (BvLitExpr) op3);
+                    if (op1 instanceof BvLitExpr sign
+                            && op2 instanceof BvLitExpr exponent
+                            && op3 instanceof BvLitExpr significand) {
+                        return FpLitExpr.of(sign.getValue()[0], exponent, significand);
+                    }
+                    return FpFromIeeeBvExpr.of(
+                            BvExprs.Concat(List.of(op1, op2, op3)),
+                            FpType.of(op2.getType().getSize(), op3.getType().getSize() + 1));
                 });
         this.environment.put(
                 Tuple2.of("const", 1),

@@ -1,0 +1,26 @@
+- entry_type: 'invariant_set'
+  metadata:
+    format_version: '2.1'
+    uuid: '0f0d6a43-6c0e-4e0b-8d53-6b2f3f1d7a55'
+    creation_time: '2026-12-27T12:00:00Z'
+    producer:
+      name: 'hand-written'
+      version: '1'
+    task:
+      input_files:
+      - 'inlined-count-down.c'
+      input_file_hashes:
+        'inlined-count-down.c': '024d77b5b7cf6b2aed4936cd52ede1756fbda31dd55e74bb510d0682e758fa09'
+      specification: 'CHECK( init(main()), LTL(F end) )'
+      data_model: 'LP64'
+      language: 'C'
+  content:
+  - invariant:
+      type: 'loop_transition_invariant'
+      location:
+        file_name: 'inlined-count-down.c'
+        line: 8
+        column: 3
+        function: 'main'
+      value: 'i < \at(i, AnyPrev)'
+      format: 'ext_c_expression'

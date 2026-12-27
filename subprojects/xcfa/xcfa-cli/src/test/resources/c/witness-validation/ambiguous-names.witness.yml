@@ -1,0 +1,34 @@
+- entry_type: "invariant_set"
+  metadata:
+    format_version: "2.0"
+    uuid: "f3b1c6de-0a4f-4c56-9d0e-2f6b1a7c9e51"
+    creation_time: "2026-12-27T00:00:00Z"
+    producer:
+      name: "test"
+      version: "1.0"
+    task:
+      input_files:
+      - "ambiguous-names.i"
+      input_file_hashes:
+        "ambiguous-names.i": "a9541abaf27c10080c9ff15fc92ddfdbb4f0870fbd139be5f963c8bf7cb67c97"
+      specification: "G ! call(reach_error())"
+      data_model: "ILP32"
+      language: "C"
+  content:
+  - invariant:
+      type: "loop_invariant"
+      location:
+        file_name: "ambiguous-names.i"
+        line: 10
+        column: 3
+        function: "main"
+      value: "5 <= n && n <= 7"
+      format: "c_expression"
+  - invariant:
+      type: "loop_invariant"
+      location:
+        file_name: "ambiguous-names.i"
+        line: 16
+        function: "main"
+      value: "n <= 3"
+      format: "c_expression"

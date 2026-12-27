@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -75,6 +75,16 @@ public class PredInitFuncTest {
                 PredPrec.of(ImmutableList.of(Gt(x.getRef(), Int(0)), Lt(x.getRef(), Int(0))));
         final PredInitFunc initFunc = PredInitFunc.create(predAbstractor, True());
         Assertions.assertEquals(3, initFunc.getInitStates(prec).size());
+    }
+
+    @Test
+    public void testUnconstrainedWithoutSplit() {
+        final PredPrec prec =
+                PredPrec.of(ImmutableList.of(Geq(x.getRef(), Int(0)), Geq(y.getRef(), Int(0))));
+        final PredInitFunc initFunc =
+                PredInitFunc.create(PredAbstractors.booleanAbstractor(solver), True());
+        Assertions.assertEquals(
+                PredState.of(), Utils.singleElementOf(initFunc.getInitStates(prec)));
     }
 
     @Test

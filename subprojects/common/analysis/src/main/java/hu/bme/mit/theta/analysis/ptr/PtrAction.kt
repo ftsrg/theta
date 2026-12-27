@@ -31,6 +31,28 @@ import hu.bme.mit.theta.core.utils.ExprUtils
 
 private val varList = LinkedHashMap<Pair<String, Type>, LinkedHashMap<Int, VarDecl<*>>>()
 
+private fun helperVar(kind: String, type: Type, number: Int): VarDecl<*> =
+  varList
+    .getOrPut(Pair(kind, type)) { LinkedHashMap() }
+    .getOrPut(number) { Var("__${kind}_$number", type) }
+
+private val helperVarName = Regex("\\b__(a|o|idx)_(\\d{1,9})\\b")
+
+/**
+ * The helper variables of the actions whose names occur in [text]. A number is the position of a
+ * dereference on its path, so the names are the same in each run on a program.
+ */
+fun helperVarsIn(text: String, addressTypes: Set<Type>): Set<VarDecl<*>> =
+  helperVarName
+    .findAll(text)
+    .map { it.destructured }
+    .flatMap { (kind, number) ->
+      (if (kind == "idx") setOf(IntExprs.Int()) else addressTypes).map {
+        helperVar(kind, it, number.toInt())
+      }
+    }
+    .toSet()
+
 abstract class PtrAction(writeTriples: WriteTriples = emptyMap(), val inCnt: Int = 0) :
   StmtAction() {
 
@@ -55,8 +77,7 @@ abstract class PtrAction(writeTriples: WriteTriples = emptyMap(), val inCnt: Int
     val vargen = { it: String, type: Type ->
       val current = cnts.getOrDefault(it, inCnt)
       cnts[it] = current + 1
-      val iMap = varList.getOrPut(Pair(it, type)) { LinkedHashMap() }
-      iMap.getOrPut(current) { Var("__${it}_$current", type) }
+      helperVar(it, type, current)
     }
     val lookup = LinkedHashMap<Dereference<*, *, *>, Pair<Expr<*>, Expr<*>>>()
     for (stmt in this.stmtList.map { it.uniqueDereferences(vargen, lookup) }) {

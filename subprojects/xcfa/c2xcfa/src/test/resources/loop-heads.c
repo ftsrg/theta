@@ -1,5 +1,9 @@
 extern int __VERIFIER_nondet_int(void);
 int g;
+int next(int v) {
+  g++;
+  return v < 5;
+}
 int main() {
   int n = __VERIFIER_nondet_int();
   int x = 0;
@@ -24,6 +28,24 @@ int main() {
   }
   while (x < n) { // loop g n
     x = x + 1;
+  }
+  while (n-- > __VERIFIER_nondet_int()) { // loop g n
+    g++;
+  }
+  while (next(n)) { // loop g n
+    n++;
+  }
+unused:
+  g = 0;
+again:
+  ;
+last:
+  if (__VERIFIER_nondet_int()) goto again; // loop g n
+  if (__VERIFIER_nondet_int()) goto last;
+statement:
+  while (n < g) { // loop g n
+    if (__VERIFIER_nondet_int()) goto statement;
+    n++;
   }
   return 0;
 }

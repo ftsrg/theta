@@ -84,6 +84,7 @@ import hu.bme.mit.theta.frontend.transformation.model.types.complex.integer.cboo
 import hu.bme.mit.theta.frontend.transformation.model.types.simple.CSimpleType;
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.BinaryOperator;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.antlr.v4.runtime.tree.ParseTree;
@@ -411,6 +412,25 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
         return ctx.inclusiveOrExpression(0).accept(this);
     }
 
+    /**
+     * Expressions outside of programs, such as those of witnesses, cannot select the bitvector
+     * arithmetic, so their bitwise operators are encoded over integers where that is exact.
+     */
+    private boolean encodesBitsOverIntegers(CComplexType type) {
+        return functionVisitor == null && type.getSmtType() instanceof IntType;
+    }
+
+    private Expr<?> overIntegers(
+            List<Expr<?>> operands, CComplexType type, BinaryOperator<Expr<IntType>> operator) {
+        final Expr<IntType> result =
+                operands.stream()
+                        .map(operand -> cast(type.castTo(operand), Int()))
+                        .reduce(operator)
+                        .orElseThrow();
+        parseContext.getMetadata().create(result, "cType", type);
+        return type.castTo(result);
+    }
+
     @Override
     public Expr<?> visitInclusiveOrExpression(CParser.InclusiveOrExpressionContext ctx) {
         if (ctx.exclusiveOrExpression().size() > 1) {
@@ -423,6 +443,9 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
                             .map((Expr<?> expr1) -> CComplexType.getType(expr1, parseContext))
                             .collect(Collectors.toList());
             CComplexType smallestCommonType = getSmallestCommonType(types, parseContext);
+            if (encodesBitsOverIntegers(smallestCommonType)) {
+                return overIntegers(exprs, smallestCommonType, IntegerBitwise::or);
+            }
             List<Expr<BvType>> collect =
                     exprs.stream()
                             .map(
@@ -454,6 +477,9 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
                             .map((Expr<?> expr1) -> CComplexType.getType(expr1, parseContext))
                             .collect(Collectors.toList());
             CComplexType smallestCommonType = getSmallestCommonType(types, parseContext);
+            if (encodesBitsOverIntegers(smallestCommonType)) {
+                return overIntegers(exprs, smallestCommonType, IntegerBitwise::xor);
+            }
             List<Expr<BvType>> collect =
                     exprs.stream()
                             .map(
@@ -485,6 +511,9 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
                             .map((Expr<?> expr1) -> CComplexType.getType(expr1, parseContext))
                             .collect(Collectors.toList());
             CComplexType smallestCommonType = getSmallestCommonType(types, parseContext);
+            if (encodesBitsOverIntegers(smallestCommonType)) {
+                return overIntegers(exprs, smallestCommonType, IntegerBitwise::and);
+            }
             List<Expr<BvType>> collect =
                     exprs.stream()
                             .map(
@@ -592,6 +621,25 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
     public Expr<?> visitShiftExpression(CParser.ShiftExpressionContext ctx) {
         if (ctx.additiveExpression().size() > 1) {
             Expr<?> accept = ctx.additiveExpression(0).accept(this);
+            final CComplexType leftType =
+                    getSmallestCommonType(
+                            List.of(CComplexType.getType(accept, parseContext)), parseContext);
+            if (encodesBitsOverIntegers(leftType)) {
+                for (int i = 1; i < ctx.additiveExpression().size(); ++i) {
+                    final boolean toTheRight = ctx.signs.get(i - 1).getText().equals(">>");
+                    accept =
+                            overIntegers(
+                                    List.of(accept, ctx.additiveExpression(i).accept(this)),
+                                    leftType,
+                                    (op, by) ->
+                                            toTheRight
+                                                    ? IntegerBitwise.shiftRight(
+                                                            op, by, leftType.width())
+                                                    : IntegerBitwise.shiftLeft(
+                                                            op, by, leftType.width()));
+                }
+                return accept;
+            }
             // Shifts are modelled only over bitvectors. Under `--arithmetic integer` an operand is
             // an unbounded Int, so this fires; say so instead of throwing a bare
             // IllegalStateException.
@@ -1657,6 +1705,10 @@ public class ExpressionVisitor extends IncludeHandlingCBaseVisitor<Expr<?>> {
                 parseContext.getMetadata().create(promotedOperand, "cType", signedInt);
                 return promotedOperand;
             case "~":
+                if (encodesBitsOverIntegers(type)) {
+                    return overIntegers(
+                            List.of(Int(-1), promotedOperand), type, IntegerBitwise::xor);
+                }
                 //noinspection unchecked
                 Expr<?> expr = BvExprs.Not(cast(promotedOperand, BvType.of(type.width())));
                 parseContext.getMetadata().create(expr, "cType", type);

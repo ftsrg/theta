@@ -136,6 +136,11 @@ public class PredAbstractors {
             checkNotNull(prec);
             checkNotNull(precIndexing);
 
+            if (!split && expr.equals(True())) {
+                // the disjunction of all combinations of the predicates is true
+                return Collections.singleton(PredState.of());
+            }
+
             final List<Expr<BoolType>> preds = new ArrayList<>(prec.getPreds());
             generateActivationLiterals(preds.size());
 

@@ -188,9 +188,13 @@ class TerminationWitnessPass(
     if ('\\' in text || (prevNames.isNotEmpty() && !isTransition))
       throw UnsupportedFrontendElementException("Unsupported witness invariant ${invariant.value}")
 
-    val vars = builder.getVars() + builder.parent.getVars().map { it.wrappedVar }
+    val allVars = builder.getVars() + builder.parent.getVars().map { it.wrappedVar }
+    val location = invariant.location
+    val vars =
+      if (location.function == null || location.column == null) allVars
+      else allVars.filterInScope(location.function, location, parseContext)
     val byName = vars.groupBy(::cName)
-    // A name declared several times cannot be resolved by its position alone
+    // A name declared several times cannot be resolved without the function and the column
     val ambiguous = IDENTIFIER.findAll(text).map { it.value }.filter { (byName[it]?.size ?: 0) > 1 }
     if (ambiguous.any())
       throw UnsupportedFrontendElementException(

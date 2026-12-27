@@ -23,19 +23,34 @@ import hu.bme.mit.theta.c2xcfa.getBoolExpressionFromC
 import hu.bme.mit.theta.c2xcfa.getExpressionFromC
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.common.logging.Logger.Level.INFO
+import hu.bme.mit.theta.core.decl.Decls.Var
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.anytype.Dereference
+import hu.bme.mit.theta.core.type.anytype.RefExpr
+import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.frontend.ParseContext
-import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig
+import hu.bme.mit.theta.frontend.SourcePosition
+import hu.bme.mit.theta.frontend.VariableScope
+import hu.bme.mit.theta.frontend.transformation.model.statements.CGotoLoop
+import hu.bme.mit.theta.frontend.transformation.model.statements.CLoop
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
-import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CPointer
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CArray
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.CStruct
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.compound.ObjectLayout
+import hu.bme.mit.theta.xcfa.ExactCPrinter
 import hu.bme.mit.theta.xcfa.cli.params.CFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.utils.ExplPrecSerializer
 import hu.bme.mit.theta.xcfa.cli.utils.PredPrecSerializer
-import hu.bme.mit.theta.xcfa.toC
+import hu.bme.mit.theta.xcfa.cli.utils.YamlWitnessWriter
+import hu.bme.mit.theta.xcfa.cli.utils.replaceVariables
+import hu.bme.mit.theta.xcfa.cli.utils.toLocation
+import hu.bme.mit.theta.xcfa.utils.asConstantBigInteger
 import hu.bme.mit.theta.xcfa.witnesses.*
-import java.util.*
+import java.io.File
 import kotlin.collections.LinkedHashMap
 import kotlin.jvm.optionals.getOrDefault
 import kotlin.jvm.optionals.getOrNull
@@ -49,42 +64,42 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
     parseContext: ParseContext,
     logger: Logger,
   ): String {
-    val precVars = prec.usedVars
-    val varScopes = precVars.withScope(parseContext)
-    val scopedPreds =
-      (prec as PredPrec)
-        .preds
-        .filter { ExprUtils.getVars(it).none { it.isInternal(parseContext) } }
-        .associateWith { pred ->
-          ExprUtils.getVars(pred)
-            .associateWith { varScopes.getValue(it) }
-            .entries
-            .reduceUntilNull(::merge)
-            ?.component2()
-        }
-        .groupByValue()
+    val cells = NamedCells(parseContext)
+    val preds = (prec as PredPrec).preds.associateWith { cells.restoreIn(it) }
+    val precVars =
+      preds.values.flatMap(ExprUtils::getVars).toSet().filterNot { it.isInternal(parseContext) }
+    val varScopes = precVars.withScope(config, parseContext)
+    val printer = ExactCPrinter(precVars.associateWith { it.cName(parseContext) }, parseContext)
+    val scopedPreds = LinkedHashMap<PrecisionScope, LinkedHashSet<String>>()
+
+    fun export(pred: Expr<BoolType>): Boolean {
+      val vars = ExprUtils.getVars(pred)
+      if (vars.any { it.isInternal(parseContext) }) return false
+      val scope =
+        vars.associateWith { varScopes.getValue(it) }.entries.reduceUntilNull(::merge)?.value
+      val value = scope?.let { printer.print(pred) } ?: return false
+      for (loopOrScope in scope.loops(vars, config, parseContext).ifEmpty { listOf(scope) }) {
+        scopedPreds.getOrPut(loopOrScope) { LinkedHashSet() }.add(value)
+      }
+      return true
+    }
+
+    for ((original, pred) in preds) {
+      // the atoms may have a scope or an exact C expression where the whole predicate has none
+      if (!export(pred) && ExprUtils.getAtoms(pred).count(::export) == 0) {
+        logger.writeln(
+          INFO,
+          "WARNING: Couldn't serialize precision predicate %s, skipping it (no scope or no exact C expression)",
+          original,
+        )
+      }
+    }
 
     val contents =
-      scopedPreds.map { (scope, preds) ->
-        val values =
-          preds.mapNotNull {
-            try {
-              val cExpr = it.toC(parseContext)
-              precVars.fold(cExpr) { pred, v ->
-                pred.replace(v.name.toC(), v.name.split("::").last())
-              }
-            } catch (e: NotImplementedError) {
-              logger.writeln(
-                INFO,
-                "WARNING: Couldn't serialize precision predicate, skipping it (%s)",
-                e.message,
-              )
-              null
-            }
-          }
-
+      scopedPreds.map { (scope, values) ->
         ContentItem(
-          precision = Precision(Format.C_EXPRESSION, scope, PrecisionType.PREDICATE, values)
+          precision =
+            Precision(Format.C_EXPRESSION, scope, PrecisionType.PREDICATE, values.toList())
         )
       }
 
@@ -122,7 +137,7 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
         it.values.mapNotNull { value ->
           try {
             val expr = getBoolExpressionFromC(value, parseContext, false, false, logger, vars)
-            ExprUtils.simplify(expr)
+            ExprUtils.simplify(expr.replaceVariables(parseContext))
           } catch (e: RuntimeException) {
             logger.writeln(
               INFO,
@@ -142,6 +157,64 @@ class WitnessPredPrecSerializer : PredPrecSerializer {
   }
 }
 
+/** Restores the C variables and array elements that [replaceVariables] turns into memory cells. */
+private class NamedCells(private val parseContext: ParseContext) {
+  private val elements = mutableMapOf<String, VarDecl<*>>()
+  private val objects: Map<Expr<*>, VarDecl<*>> =
+    parseContext.replacedVariables.keys
+      .filterNot { it.isInternal(parseContext) }
+      .mapNotNull { variable -> address(variable)?.let { it to variable } }
+      .toMap()
+
+  private fun address(variable: VarDecl<*>): Expr<*>? {
+    val value = variable.ref.replaceVariables(parseContext)
+    return when (variable.cType) {
+      is CArray -> value
+      is CStruct -> null
+      else ->
+        (value as? Dereference<*, *, *>)
+          ?.takeIf { it.offset.asConstantBigInteger()?.signum() == 0 }
+          ?.array
+    }
+  }
+
+  private val VarDecl<*>.cType
+    get() = CComplexType.getType(ref, parseContext)
+
+  @Suppress("UNCHECKED_CAST")
+  fun <T : Type> restoreIn(expr: Expr<T>): Expr<T> =
+    (expr as? Dereference<*, *, T>)?.let { nameOf(it)?.ref as Expr<T>? }
+      ?: expr.map { restoreIn(it) }
+
+  private fun nameOf(cell: Dereference<*, *, *>): VarDecl<*>? {
+    val variable =
+      objects[cell.array]
+        ?: ((cell.array as? RefExpr<*>)?.decl as? VarDecl<*>)?.takeIf {
+          it.cType is CArray && !it.isInternal(parseContext)
+        }
+    val index = cell.offset.asConstantBigInteger()
+    val type = variable?.cType
+    return when {
+      variable == null || index == null -> null
+      type is CArray -> element(variable, type, index.toInt()).takeIf { it?.type == cell.type }
+      else -> variable.takeIf { index.signum() == 0 && it.type == cell.type }
+    }
+  }
+
+  private fun element(array: VarDecl<*>, type: CArray, index: Int): VarDecl<*>? {
+    val size = ObjectLayout.constantDimension(type) ?: return null
+    if (index !in 0..<size || parseContext.memoryModel.byteAddressed()) return null
+    return elements.getOrPut("${array.name}[$index]") {
+      Var("${array.name}[$index]", type.embeddedType.smtType).also {
+        val metadata = parseContext.metadata
+        metadata.create(it.name, "cName", "${array.cName(parseContext)}[$index]")
+        metadata.create(it.ref, "cType", type.embeddedType)
+        array.scope(parseContext)?.let { scope -> metadata.create(it.name, "scope", scope) }
+      }
+    }
+  }
+}
+
 class WitnessExplPrecSerializer : ExplPrecSerializer {
   override fun serialize(
     prec: Prec,
@@ -153,16 +226,12 @@ class WitnessExplPrecSerializer : ExplPrecSerializer {
       (prec as ExplPrec)
         .vars
         .filterNot { it.isInternal(parseContext) }
-        .withScope(parseContext)
+        .withScope(config, parseContext)
         .groupByValue()
 
     val contents =
       procedureVars.map { (scope, vars) ->
-        val values =
-          vars.map {
-            val prefix = if (CComplexType.getType(it.ref, parseContext) is CPointer) "" else "&"
-            prefix + it.name.split("::").last()
-          }
+        val values = vars.map { "&" + it.cName(parseContext) }
         ContentItem(
           precision = Precision(Format.C_EXPRESSION, scope, PrecisionType.EXPLICIT, values)
         )
@@ -202,7 +271,9 @@ class WitnessExplPrecSerializer : ExplPrecSerializer {
         it.values.flatMap { value ->
           try {
             val expr = getExpressionFromC(value, parseContext, false, false, logger, vars)
-            ExprUtils.getVars(expr)
+            ExprUtils.getVars(expr).flatMap {
+              ExprUtils.getVars(it.ref.replaceVariables(parseContext))
+            }
           } catch (e: RuntimeException) {
             logger.writeln(
               INFO,
@@ -222,93 +293,123 @@ class WitnessExplPrecSerializer : ExplPrecSerializer {
   }
 }
 
-private fun Collection<VarDecl<*>>.withScope(parseContext: ParseContext) =
+private fun Collection<VarDecl<*>>.withScope(config: XcfaConfig<*, *>, parseContext: ParseContext) =
   this.associateWith {
-    val scopes = it.name.split("::")
-    when (scopes.size) {
-      1 -> PrecisionScope(PrecisionScopeType.GLOBAL)
-      2 -> PrecisionScope(PrecisionScopeType.FUNCTION, functionName = scopes.first())
-      else -> {
-        val functionName = scopes.first()
-        val line =
-          parseContext.metadata.getMetadataValue(it.name, "locationLine").getOrNull() as? Int
-            ?: return@associateWith PrecisionScope(
-              PrecisionScopeType.FUNCTION,
-              functionName = functionName,
-            )
-        val column =
-          parseContext.metadata.getMetadataValue(it.name, "locationColumn").getOrNull() as? Int
+    val functionName = it.name.substringBefore("::", "")
+    val scope = it.scope(parseContext)
+    when {
+      functionName.isEmpty() -> PrecisionScope(PrecisionScopeType.GLOBAL)
+      scope == null -> // a parameter
+      PrecisionScope(PrecisionScopeType.FUNCTION, functionName = functionName)
+      else ->
         PrecisionScope(
-          PrecisionScopeType.LOCATION,
-          location = Location(line = line, column = column, function = functionName),
+          if (scope.loop) PrecisionScopeType.LOOP_LOCATION else PrecisionScopeType.LOCATION,
+          location =
+            Location(
+              fileName = config.inputConfig.input?.name,
+              line = scope.start.line,
+              column = scope.start.column + 1,
+              function = functionName,
+            ),
         )
-      }
     }
   }
+
+/**
+ * The loops at which the names of [vars] refer to these variables. Other tools only use predicates
+ * at loop heads, but they find these in a wider scope than that of a local variable themselves,
+ * unless the loops consist of `goto` statements.
+ */
+private fun PrecisionScope.loops(
+  vars: Collection<VarDecl<*>>,
+  config: XcfaConfig<*, *>,
+  parseContext: ParseContext,
+): List<PrecisionScope> {
+  val function = functionName ?: location?.function
+  val loops = parseContext.loops.filterKeys { function == null || it == function }
+  if (location == null && loops.values.flatten().none { it is CGotoLoop }) return emptyList()
+
+  // the elements of an array are visible where the array is
+  fun VarDecl<*>.isVisibleAt(loop: CLoop): Boolean =
+    loop.variablesAtGuard[cName(parseContext).substringBefore("[")]?.name ==
+      name.substringBefore("[")
+
+  return loops.flatMap { (functionName, loopsOfFunction) ->
+    loopsOfFunction
+      .filter { loop -> vars.all { it.isVisibleAt(loop) } }
+      .mapNotNull { loop ->
+        val type =
+          if (loop is CGotoLoop) PrecisionScopeType.LOCATION else PrecisionScopeType.LOOP_LOCATION
+        loop.toLocation(config.inputConfig.input?.name, functionName)?.let {
+          PrecisionScope(type, location = it)
+        }
+      }
+  }
+}
+
+/** The scope of a local variable, or null for parameters and global variables. */
+private fun VarDecl<*>.scope(parseContext: ParseContext): VariableScope? =
+  parseContext.metadata.getMetadataValue(this.name, "scope").getOrNull() as? VariableScope
 
 fun VarDecl<*>.isInternal(parseContext: ParseContext): Boolean =
   parseContext.metadata.getMetadataValue(this.name, "cName").isEmpty
 
-private fun getMetadata(config: XcfaConfig<*, *>): Metadata {
-  val inputFile = config.inputConfig.input
-  return Metadata(
-    formatVersion = "2.2",
-    uuid = UUID.randomUUID().toString(),
-    creationTime = getIsoDate(),
-    producer =
-      Producer(
-        name = (System.getenv("VERIFIER_NAME") ?: "").ifEmpty { "Theta" },
-        version = (System.getenv("VERIFIER_VERSION") ?: "").ifEmpty { "no version found" },
-      ),
-    task =
-      Task(
-        inputFiles = listOf(inputFile?.name ?: "unknown"),
-        inputFileHashes =
-          mapOf(Pair(inputFile?.path ?: "unknown", createTaskHash(inputFile?.path ?: "unknown"))),
-        specification = config.inputConfig.property.inputProperty.ltl(Unit),
-        dataModel =
-          (config.frontendConfig.specConfig as? CFrontendConfig)?.architecture?.let {
-            if (it == ArchitectureConfig.ArchitectureType.ILP32) DataModel.ILP32 else DataModel.LP64
-          } ?: DataModel.ILP32,
-        language = Language.C,
-      ),
-  )
-}
+private fun VarDecl<*>.cName(parseContext: ParseContext): String =
+  parseContext.metadata.getMetadataValue(this.name, "cName").get() as String
 
+private fun getMetadata(config: XcfaConfig<*, *>): Metadata =
+  YamlWitnessWriter()
+    .getMetadata(
+      config.inputConfig.input ?: File("unknown"),
+      config.inputConfig.property.inputProperty.ltl(Unit),
+      (config.frontendConfig.specConfig as? CFrontendConfig)?.architecture,
+      formatVersion = "2.2",
+    )
+
+/** The variables that the names in an expression with the given [scope] refer to. */
 fun Iterable<VarDecl<*>>.filterInScope(
   scope: PrecisionScope,
   parseContext: ParseContext,
-): List<VarDecl<*>> {
-  val preference: (VarDecl<*>, String) -> Int =
-    when (scope.type) {
-      PrecisionScopeType.GLOBAL -> { varDecl, simpleName ->
-          if (varDecl.name == simpleName) 1 else 0
-        }
-      PrecisionScopeType.FUNCTION -> { varDecl, _ ->
-          if (varDecl.name.contains("${scope.functionName}::")) 1 else 0
-        }
-      else -> { varDecl, _ ->
-          val line =
-            parseContext.metadata.getMetadataValue(varDecl.name, "locationLine").getOrNull() as? Int
-          val column =
-            parseContext.metadata.getMetadataValue(varDecl.name, "locationColumn").getOrNull()
-              as? Int
-          if (line != null && scope.location?.line == line)
-            if (column != null && scope.location?.column == column) 3 else 2
-          else if (varDecl.name.contains("${scope.functionName}::")) 1 else 0
-        }
-    }
+): List<VarDecl<*>> =
+  filterInScope(scope.functionName ?: scope.location?.function, scope.location, parseContext)
 
-  val varsInScope =
-    fold(mutableMapOf<String, Pair<VarDecl<*>, Int>>()) { vars, it ->
-      val simpleName =
-        parseContext.metadata.getMetadataValue(it.name, "cName").getOrDefault(it.name) as String
-      val pref = preference(it, simpleName)
-      if (!vars.containsKey(simpleName) || pref > vars.getValue(simpleName).second)
-        vars[simpleName] = Pair(it, pref)
-      vars
+/** The variables that the names in an expression at [location] of [function] refer to. */
+fun Iterable<VarDecl<*>>.filterInScope(
+  function: String?,
+  location: Location?,
+  parseContext: ParseContext,
+): List<VarDecl<*>> {
+  val functionName =
+    function
+      ?: location
+        ?.let { firstOrNull { decl -> decl.scope(parseContext)?.contains(it) == true } }
+        ?.name
+        ?.substringBefore("::")
+
+  // files may refer to variables that are not in scope, so these are only less preferred
+  fun preference(varDecl: VarDecl<*>): Int {
+    val range = varDecl.scope(parseContext)
+    return when {
+      "::" !in varDecl.name -> 2
+      !varDecl.name.startsWith("$functionName::") -> 0
+      location == null || range == null || location in range -> 3
+      else -> 1
     }
-  return varsInScope.map { it.value.first }
+  }
+
+  return groupBy { parseContext.metadata.getMetadataValue(it.name, "cName").getOrDefault(it.name) }
+    .values
+    .map { vars ->
+      vars.asReversed().maxWith(compareBy({ preference(it) }, { it.name.split("::").size }))
+    }
+}
+
+/** Without a column, [location] can be anywhere on its line. */
+private operator fun VariableScope.contains(location: Location): Boolean {
+  val order = compareBy(SourcePosition::line, SourcePosition::column)
+  val first = SourcePosition(location.line, location.column?.minus(1) ?: 0)
+  val last = SourcePosition(location.line, location.column?.minus(1) ?: Int.MAX_VALUE)
+  return order.compare(start, last) <= 0 && order.compare(first, end) <= 0
 }
 
 private fun merge(
@@ -323,10 +424,13 @@ private fun merge(
       tighter.takeIf { wider.value.functionName == tighter.value.functionName }
     }
     else -> { // both are (LOOP_)LOCATION scope
-      if (wider.key.name.substringBeforeLast("::") != tighter.key.name.substringBeforeLast("::"))
-        return null
+      fun block(entry: Map.Entry<VarDecl<*>, PrecisionScope>) =
+        entry.key.name.substringBeforeLast("::") + "::"
 
-      listOf(wider, tighter).sortedBy { it.value.location }.last()
+      // the outer variable has to be in scope where the scope of the inner one starts
+      val (outer, inner) =
+        listOf(lhs, rhs).sortedWith(compareBy({ it.value.location }, { block(it).length }))
+      inner.takeIf { block(inner).startsWith(block(outer)) }
     }
   }
 }

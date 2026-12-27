@@ -401,7 +401,7 @@ private fun buildFrontend(
     }
   (config.backendConfig.specConfig as? CegarConfig)?.let { cegarConfig ->
     if (cegarConfig.initPrec == InitPrec.REUSE)
-      PrecReuse.load(cegarConfig.precFile, xcfa.collectVars(), parseContext, logger)
+      PrecReuse.load(cegarConfig.precFile, xcfa, parseContext, logger)
   }
 
   if (
