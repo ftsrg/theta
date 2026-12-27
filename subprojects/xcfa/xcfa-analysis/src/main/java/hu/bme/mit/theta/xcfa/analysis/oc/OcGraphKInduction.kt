@@ -20,9 +20,12 @@ import hu.bme.mit.theta.analysis.algorithm.oc.OcChecker
 import hu.bme.mit.theta.analysis.algorithm.oc.RelationType
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.anytype.Exprs.Ite
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.And
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.Imply
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.Or
+import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Add
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Geq
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
@@ -142,18 +145,25 @@ internal class OcGraphKInduction(
       return null
     }
     var isolated = setOf<Int>()
+    val valueConstraints = stateValues(eg, window)
     if (state == WindowState.OWN_STATE) {
       writeBeforeRead(eg)?.let {
         logger.mainStep("k-induction: no window ($it)")
         return null
       }
-      val (withForeign, envPid) = withForeignWrites(eg, window)
-      eg = withForeign
-      isolated = setOf(envPid)
+      val foreign = withForeignWrites(eg, window)
+      eg = foreign.eg
+      isolated = setOf(foreign.envPid)
+      valueConstraints.addAll(foreign.values)
     }
     if (eg.violations.isEmpty()) return true
     // at least `k` cut entries after `τ`, counted by the writes of the entry markers
-    val entries = window.entryMarkers.flatMap { v -> eg.events[v]?.values?.flatten() ?: listOf() }
+    val entries =
+      window.entryMarkers.flatMap { v ->
+        eg.events[v].orEmpty().flatMap { (pid, list) ->
+          list.filter { it.type == EventType.WRITE && !window.isState(it.edge, pid) }
+        }
+      }
     val entered =
       Geq(Add(entries.map { Ite<IntType>(it.guardExpr, Int(1), Int(0)) } + Int(0)), Int(k))
     logger.info(
@@ -167,6 +177,7 @@ internal class OcGraphKInduction(
     try {
       checker.prepare(eg.events, eg.pos, ppos, eg.rfs, wss)
       addEventGraph(eg, checker.solver, parseContext)
+      valueConstraints.forEach { checker.solver.add(it) }
       if (spinReduction) {
         val spin = XcfaOcSpinConstraints(eg, window)
         spin.constraints.forEach { checker.solver.add(it) }
@@ -236,15 +247,42 @@ internal class OcGraphKInduction(
     return null
   }
 
-  /**
-   * The own-state window graph with an arbitrary write for each read that may read a foreign write
-   * before `τ`, read only by that read, in a thread of its own (returned too).
-   */
-  private fun withForeignWrites(
+  /** The values of the writes of the state at `τ`, by [OcWindow.stateValues]. */
+  private fun stateValues(
     eg: XcfaToEventGraph.EventGraph,
     window: OcWindow,
-  ): Pair<XcfaToEventGraph.EventGraph, Int> {
-    val instanceOf = eg.threads.associate { it.pid to window.instanceOf(it.procedure.name) }
+  ): MutableList<Expr<BoolType>> {
+    val constraints = mutableListOf<Expr<BoolType>>()
+    for ((v, byPid) in eg.events) {
+      val values = window.stateValues(v) ?: continue
+      for ((pid, list) in byPid) {
+        list
+          .filter { it.type == EventType.WRITE && window.isState(it.edge, pid) }
+          .forEach { constraints.add(Imply(it.guardExpr, oneOf(it.const.ref, values))) }
+      }
+    }
+    return constraints
+  }
+
+  private class ForeignWrites(
+    val eg: XcfaToEventGraph.EventGraph,
+    val envPid: Int,
+    /** The values each foreign write may have ([OcWindow.foreignValues]). */
+    val values: List<Expr<BoolType>>,
+  )
+
+  /**
+   * The own-state window graph with a write for each read that may read a foreign write before `τ`,
+   * read only by that read, in a thread of its own; its value is one the writers may write.
+   */
+  private fun withForeignWrites(eg: XcfaToEventGraph.EventGraph, window: OcWindow): ForeignWrites {
+    val instanceOf =
+      eg.threads.associate {
+        it.pid to
+          checkNotNull(window.instanceOf(it.procedure.name)) {
+            "no window instance of thread ${it.procedure.name}"
+          }
+      }
     val envPid = (eg.threads.maxOfOrNull { it.pid } ?: 0) + 1
     val events = eg.events.mapValues { (_, m) -> m.mapValues { it.value.toMutableList() } }
     val rfs =
@@ -256,23 +294,27 @@ internal class OcGraphKInduction(
         }
         .toMutableMap()
     val env = mutableMapOf<VarDecl<*>, MutableList<E>>()
+    val values = mutableListOf<Expr<BoolType>>()
     var index = FOREIGN_INDEX
     for ((v, byPid) in eg.events) {
       if (v !in window.sharedVars && v !in eg.memoryDecls) continue // thread-local
       for ((pid, list) in byPid) {
-        val instance = instanceOf[pid] ?: continue
+        val instance = instanceOf.getValue(pid)
+        val written = window.foreignValues(instance, v)
         for (r in list.filter { it.type == EventType.READ }) {
-          if (!window.foreign(instance, v)) continue
+          // no writer writes a value: no foreign write, rather than an unsatisfiable one
+          if (!window.foreign(instance, v) || written?.isEmpty() == true) continue
           val const = v.getConstDecl(index++)
           val w =
             E(const, EventType.WRITE, setOf(), envPid, r.edge, array = r.array, offset = r.offset)
           env.getOrPut(v) { mutableListOf() }.add(w)
           rfs.getOrPut(v) { mutableSetOf() }.add(R(RelationType.RF, w, r))
+          if (written != null) values.add(oneOf(const.ref, written))
         }
       }
     }
     val allEvents = events.toMutableMap()
     env.forEach { (v, ws) -> allEvents[v] = (events[v].orEmpty() + (envPid to ws)) }
-    return eg.copy(events = allEvents, rfs = rfs) to envPid
+    return ForeignWrites(eg.copy(events = allEvents, rfs = rfs), envPid, values)
   }
 }

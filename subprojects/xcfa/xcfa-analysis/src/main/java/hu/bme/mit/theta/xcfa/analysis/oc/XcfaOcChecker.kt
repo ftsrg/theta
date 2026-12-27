@@ -156,26 +156,28 @@ class XcfaOcChecker(
   private var stepK: Int? = null
 
   /**
-   * Runs the step case for [base] if it may hold where an earlier one did not, and the step queries
-   * have taken no more time than the rounds. A query may take as long as the rounds so far, but at
-   * least [MIN_EXIT_QUERY_BUDGET].
+   * Runs the step case for a `k` of at most [base] if it may hold where an earlier one did not, and
+   * the step queries have taken no more time than the rounds. A query may take as long as the
+   * rounds so far, but at least [MIN_EXIT_QUERY_BUDGET]; `k` at most doubles, as the query grows
+   * with it.
    */
   private fun tryStep(base: Int) {
     val kInduction = kInduction ?: return
     if (stepK != null || base < 1 || base <= lastStep || stepTime >= roundTime) return
+    val k = minOf(base, maxOf(lastStep + 1, 2 * lastStep))
     val holds: Boolean?
     val budget = maxOf(roundTime, MIN_EXIT_QUERY_BUDGET)
-    val time = measureTime { holds = kInduction.stepHolds(base, budget) }
+    val time = measureTime { holds = kInduction.stepHolds(k, budget) }
     stepTime += time
-    lastStep = base
+    lastStep = k
     val verdict =
       when (holds) {
         true -> "holds"
         false -> "fails"
         null -> "undecided"
       }
-    logger.mainStep("k-induction: step case for k = $base $verdict ($time)")
-    if (holds == true) stepK = base
+    logger.mainStep("k-induction: step case for k = $k $verdict ($time)")
+    if (holds == true) stepK = k
   }
 
   /**

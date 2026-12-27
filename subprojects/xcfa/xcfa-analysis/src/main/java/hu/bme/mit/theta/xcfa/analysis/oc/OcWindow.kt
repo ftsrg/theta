@@ -167,6 +167,12 @@ internal class OcWindow(
 
   private val ownStateEdges = mutableSetOf<Pair<String, String>>()
 
+  /** The edges that make the state at `τ`: the own states, or the root's arbitrary writes. */
+  private val stateEdges = mutableSetOf<Pair<String, String>>()
+
+  /** The values the variables of the input take in its runs. */
+  private val values by lazy { OcValueSets(input) }
+
   init {
     if (input.initProcedures.size != 1) throw WindowUnsupported("multiple entry points")
     root = instance(input.initProcedures.first().first, null)
@@ -210,6 +216,29 @@ internal class OcWindow(
     ownStateEdges.any { (s, t) ->
       edge.source.name == "${s}_$pid" && edge.target.name == "${t}_$pid"
     }
+
+  /** Whether [edge] of thread [pid] writes the state at `τ`, by its location names. */
+  fun isState(edge: XcfaEdge, pid: Int): Boolean =
+    stateEdges.any { (s, t) -> edge.source.name == "${s}_$pid" && edge.target.name == "${t}_$pid" }
+
+  /** The values a write before `τ` of the shared variable [v] may have; null if any. */
+  fun stateValues(v: VarDecl<*>): Values = values.of(v)
+
+  /**
+   * The values a foreign write ([foreign]) of [v] read by [instance] may have: those the other
+   * instances that may write it before `τ` write; null if any.
+   */
+  fun foreignValues(instance: Instance, v: VarDecl<*>): Values {
+    if (v !in sharedVars) return null
+    var result: Values = setOf()
+    for (writer in instances.filter { it != instance && v in foreignWrites.getValue(it) }) {
+      val written =
+        if (instances.any { v == it.startFlag || v == it.doneFlag }) setOf(True())
+        else values.writtenBy(writer.procedure, v)
+      result = if (result == null || written == null) null else result + written
+    }
+    return result
+  }
 
   /** The instance whose window procedure is [name], possibly suffixed by the event graph pid. */
   fun instanceOf(name: String?): Instance? =
@@ -341,6 +370,7 @@ internal class OcWindow(
       stateWrites += sharedVars.size
       val stated = loc("state")
       edge(builder.initLoc, stated, *labels.toTypedArray())
+      stateEdges.add(builder.initLoc.name to stated.name)
       edge(stated, choice, *startLabels().toTypedArray())
     }
 
@@ -366,6 +396,7 @@ internal class OcWindow(
       stateWrites += labels.size
       edge(source, target, *labels.toTypedArray())
       ownStateEdges.add(source.name to target.name)
+      stateEdges.add(source.name to target.name)
     }
 
     /**
@@ -426,6 +457,7 @@ internal class OcWindow(
       startLocs.forEachIndexed { i, start ->
         val labels = mutableListOf<XcfaLabel>(StmtLabel(Assume(Eq(mode.ref, Int(i)))))
         labels.addAll(locals)
+        labels.addAll(localValues(start))
         // a thread inside an atomic block at `τ` is in a block of its own
         val origin =
           when (depth[start]) {
@@ -454,6 +486,14 @@ internal class OcWindow(
         }
       }
     }
+
+    /** The values the locals may have at [start] in a run of the input ([OcValueSets]). */
+    private fun localValues(start: XcfaLocation): List<XcfaLabel> =
+      if (!values.reachable(start)) listOf(StmtLabel(Assume(False())))
+      else
+        procedure.vars.mapNotNull { v ->
+          values.at(start, v)?.let { StmtLabel(Assume(oneOf(v.ref, it))) }
+        }
 
     private fun node(loc: XcfaLocation, count: Int, pend: Boolean, origin: Any?): XcfaLocation =
       when {
@@ -712,3 +752,7 @@ internal class OcWindow(
     }
   }
 }
+
+/** Whether [e] is one of [values]. */
+internal fun oneOf(e: Expr<*>, values: Set<LitExpr<*>>): Expr<BoolType> =
+  if (values.isEmpty()) False() else Or(values.map { Eq(e, it) })
