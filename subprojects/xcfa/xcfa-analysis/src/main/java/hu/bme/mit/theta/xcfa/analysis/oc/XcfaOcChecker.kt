@@ -629,7 +629,7 @@ class XcfaOcChecker(
       .getOrNull()
 
   /** Guards share their subterms, so evaluating them as trees takes exponential time. */
-  private class GuardValues(private val model: Valuation) {
+  internal class GuardValues(private val model: Valuation) {
     private val values = IdentityHashMap<Expr<BoolType>, Boolean>()
 
     fun holdsAny(guards: List<Expr<BoolType>>): Boolean = guards.any { holds(it) }

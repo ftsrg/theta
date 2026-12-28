@@ -49,6 +49,9 @@ class XcfaCliGraphKInductionTest {
           Arguments.of("counter.c", "SC", "Unknown"),
           Arguments.of("counter.c", "TSO", "Unknown"),
           Arguments.of("counter.c", "RC11", "Unknown"),
+          Arguments.of("bounded_counter.c", "SC", "Safe"),
+          Arguments.of("bounded_counter.c", "TSO", "Safe"),
+          Arguments.of("bounded_counter.c", "RC11", "Safe"),
         )
         .stream()
   }

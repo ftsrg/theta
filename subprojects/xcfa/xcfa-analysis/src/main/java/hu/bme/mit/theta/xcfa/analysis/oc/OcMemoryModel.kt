@@ -72,6 +72,9 @@ internal class OcMemoryModel(val cat: CatModel) {
   /** The state of the window of graph k-induction ([CatModel.window]), or null if it is unsound. */
   val window: WindowState? = cat.window
 
+  /** Whether the model forbids thin air ([CatModel.noThinAir]). */
+  val noThinAir: Boolean = cat.noThinAir
+
   fun supportsProperty(property: ErrorDetection, decisionProcedure: OcDecisionProcedureType) =
     if (native) decisionProcedure.supportsProperty(property, isSc) else property == ERROR_LOCATION
 

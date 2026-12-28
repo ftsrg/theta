@@ -39,6 +39,7 @@ import hu.bme.mit.theta.core.type.booltype.BoolExprs.Or
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
+import hu.bme.mit.theta.core.type.inttype.IntType
 import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.xcfa.model.AtomicBeginLabel
 import hu.bme.mit.theta.xcfa.model.AtomicEndLabel
@@ -80,11 +81,18 @@ internal enum class WindowState {
   OWN_STATE,
 }
 
-/** The window program of the step case of [OcGraphKInduction] for [k] (see there). */
+/**
+ * The window program of the step case of [OcGraphKInduction] for [k] (see there). With
+ * [invariants], the state at `τ` takes only the values of the input's runs ([OcValueSets]), and the
+ * variables in [ranged] only their ranges ([OcRanges]); sound only for models without thin air
+ * ([CatModel.noThinAir]).
+ */
 internal class OcWindow(
   private val input: XCFA,
   val k: Int,
   state: WindowState = WindowState.LAST_WRITES,
+  private val invariants: Boolean = false,
+  private val ranged: Set<VarDecl<*>> = setOf(),
   maxLocations: Int = 200_000,
 ) {
 
@@ -173,6 +181,9 @@ internal class OcWindow(
   /** The values the variables of the input take in its runs. */
   private val values by lazy { OcValueSets(input) }
 
+  /** The ranges the integer variables of the input take in its runs. */
+  private val ranges by lazy { OcRanges(input) }
+
   init {
     if (input.initProcedures.size != 1) throw WindowUnsupported("multiple entry points")
     root = instance(input.initProcedures.first().first, null)
@@ -222,7 +233,51 @@ internal class OcWindow(
     stateEdges.any { (s, t) -> edge.source.name == "${s}_$pid" && edge.target.name == "${t}_$pid" }
 
   /** The values a write before `τ` of the shared variable [v] may have; null if any. */
-  fun stateValues(v: VarDecl<*>): Values = values.of(v)
+  private fun stateValues(v: VarDecl<*>): Values = if (invariants) values.of(v) else null
+
+  /** That the value [e] of a write before `τ` of [v] is one of its values or in its range. */
+  fun stateConstraint(v: VarDecl<*>, e: Expr<*>): Expr<BoolType>? =
+    stateValues(v)?.let { oneOf(e, it) } ?: inRange(v, ranges.of(v), e)
+
+  /**
+   * That the value [e] of a foreign write of [v] read by [instance] is one of [foreignValues], or
+   * in the range of its writers.
+   */
+  fun foreignConstraint(instance: Instance, v: VarDecl<*>, e: Expr<*>): Expr<BoolType>? =
+    foreignValues(instance, v)?.let { oneOf(e, it) }
+      ?: inRange(
+        v,
+        writers(instance, v).map { ranges.writtenBy(it.procedure, v) }.reduceOrNull(::join),
+        e,
+      )
+
+  /**
+   * The variables whose values or ranges are not yet used and would constrain the state at `τ`: the
+   * candidates of refining [ranged].
+   */
+  fun refinable(vs: Collection<VarDecl<*>>): Set<VarDecl<*>> =
+    if (!invariants) setOf()
+    else
+      vs.filterTo(mutableSetOf()) { v ->
+        v !in ranged && (if (v in sharedVars) values.of(v) else null) == null && unbounded(v)
+      }
+
+  /** The locals of the threads whose ranges at their start locations are not yet used. */
+  fun refinableLocals(): Set<VarDecl<*>> =
+    refinable(instances.flatMap { it.procedure.vars }.filter { it !in sharedVars })
+
+  private fun unbounded(v: VarDecl<*>): Boolean =
+    ranges.of(v)?.top == false ||
+      instances.any { i -> i.procedure.locs.any { ranges.at(it, v)?.top == false } }
+
+  @Suppress("UNCHECKED_CAST")
+  private fun inRange(v: VarDecl<*>, range: Range?, e: Expr<*>): Expr<BoolType>? =
+    if (invariants && v in ranged && range != null) range.constraint(e as Expr<IntType>) else null
+
+  private fun join(a: Range?, b: Range?): Range? = if (a == null || b == null) null else a join b
+
+  private fun writers(instance: Instance, v: VarDecl<*>) =
+    instances.filter { it != instance && v in foreignWrites.getValue(it) }
 
   /**
    * The values a foreign write ([foreign]) of [v] read by [instance] may have: those the other
@@ -231,10 +286,10 @@ internal class OcWindow(
   fun foreignValues(instance: Instance, v: VarDecl<*>): Values {
     if (v !in sharedVars) return null
     var result: Values = setOf()
-    for (writer in instances.filter { it != instance && v in foreignWrites.getValue(it) }) {
+    for (writer in writers(instance, v)) {
       val written =
         if (instances.any { v == it.startFlag || v == it.doneFlag }) setOf(True())
-        else values.writtenBy(writer.procedure, v)
+        else if (invariants) values.writtenBy(writer.procedure, v) else null
       result = if (result == null || written == null) null else result + written
     }
     return result
@@ -487,12 +542,15 @@ internal class OcWindow(
       }
     }
 
-    /** The values the locals may have at [start] in a run of the input ([OcValueSets]). */
+    /** The values or ranges the locals may have at [start] in a run of the input. */
     private fun localValues(start: XcfaLocation): List<XcfaLabel> =
-      if (!values.reachable(start)) listOf(StmtLabel(Assume(False())))
+      if (!invariants) listOf()
+      else if (!values.reachable(start) || !ranges.reachable(start))
+        listOf(StmtLabel(Assume(False())))
       else
         procedure.vars.mapNotNull { v ->
-          values.at(start, v)?.let { StmtLabel(Assume(oneOf(v.ref, it))) }
+          (values.at(start, v)?.let { oneOf(v.ref, it) } ?: inRange(v, ranges.at(start, v), v.ref))
+            ?.let { StmtLabel(Assume(it)) }
         }
 
     private fun node(loc: XcfaLocation, count: Int, pend: Boolean, origin: Any?): XcfaLocation =
@@ -564,10 +622,16 @@ internal class OcWindow(
      * [conditions], shared by the branches of a location; every other read gets its own value.
      */
     private fun unread(label: XcfaLabel, conditions: MutableMap<Expr<*>, Expr<*>>): XcfaLabel {
+      // a read of a shared variable returns a value some write writes, so one of its values
+      val read = mutableListOf<Expr<BoolType>>()
+      fun value(e: Expr<*>): Expr<*> =
+        arbitrary(e.type).also { a ->
+          ((e as? RefExpr<*>)?.decl as? VarDecl<*>)?.let { stateConstraint(it, a) }?.let(read::add)
+        }
       fun subst(e: Expr<*>, values: MutableMap<Expr<*>, Expr<*>>?): Expr<*> =
         when {
           (e is RefExpr<*> && e.decl in sharedVars) || e is Dereference<*, *, *> ->
-            values?.getOrPut(e) { arbitrary(e.type) } ?: arbitrary(e.type)
+            values?.getOrPut(e) { value(e) } ?: value(e)
           e.ops.isEmpty() -> e
           else -> e.withOps(e.ops.map { subst(it, values) })
         }
@@ -603,7 +667,7 @@ internal class OcWindow(
             else -> throw WindowUnsupported("label in a pending phase: $l")
           }
         }
-      return seq(labels)
+      return seq(read.map { StmtLabel(Assume(it)) } + labels)
     }
 
     /** Start labels set the started instance's flag; joins wait for its done flag. */

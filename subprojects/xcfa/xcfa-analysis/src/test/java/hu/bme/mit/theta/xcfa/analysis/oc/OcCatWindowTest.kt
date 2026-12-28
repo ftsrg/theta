@@ -64,6 +64,23 @@ class OcCatWindowTest {
   }
 
   @Test
+  fun valueInvariantsOnlyWithoutThinAir() {
+    val thinAir = setOf(OcCatModels.PSO, OcCatModels.RW, OcCatModels.WW, OcCatModels.RMO)
+    listOf(
+        OcCatModels.SC,
+        OcCatModels.WSC,
+        OcCatModels.TSO,
+        OcCatModels.RR,
+        OcCatModels.WR,
+        OcCatModels.ALPHA,
+        OcCatModels.RC11,
+        OcCatModels.RC11_CAT,
+      )
+      .plus(thinAir)
+      .forEach { assertEquals(it !in thinAir, it.noThinAir, it.name) }
+  }
+
+  @Test
   fun differenceFromReadFromIsNotDownwardClosed() {
     val model = cat("NoRf") { acyclic((po - rf) or rf or co or fr) }
     assertEquals(false, model.downwardClosed)

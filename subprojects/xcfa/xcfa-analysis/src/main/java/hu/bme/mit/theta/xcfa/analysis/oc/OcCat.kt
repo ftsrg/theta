@@ -349,6 +349,19 @@ internal class CatModel(
   }
 
   /**
+   * Whether the model forbids thin air: an acyclic axiom orders `po` into writes and `rf` (or the
+   * model's shape does, [PpoFragment.prunable]). Only then are the values of the input's runs
+   * ([OcValueSets]) an invariant of its consistent executions.
+   */
+  val noThinAir: Boolean by lazy {
+    fragment?.prunable == true ||
+      axioms.any { axiom ->
+        val ds = ((axiom.rel as? CatRel.Plus)?.rel ?: axiom.rel).disjuncts
+        axiom is CatAxiom.Acyclic && Cat.po in ds && Cat.rf in ds
+      }
+  }
+
+  /**
    * The window of graph k-induction ([OcWindow]), or null if it may be unsound: the one of the
    * model's shape ([PpoFragment.window]), the declared one, or the own-state window.
    */

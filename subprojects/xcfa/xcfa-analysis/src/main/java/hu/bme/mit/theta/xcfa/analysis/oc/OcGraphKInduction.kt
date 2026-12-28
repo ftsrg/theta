@@ -20,6 +20,7 @@ import hu.bme.mit.theta.analysis.algorithm.oc.OcChecker
 import hu.bme.mit.theta.analysis.algorithm.oc.RelationType
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.model.Valuation
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.anytype.Exprs.Ite
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.And
@@ -43,6 +44,7 @@ import hu.bme.mit.theta.xcfa.passes.structure.AssumeFalseRemovalPass
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
+import kotlin.time.TimeSource
 
 /** Indices of the foreign writes of the own-state window, above those of the event graph. */
 private const val FOREIGN_INDEX = 1_000_000
@@ -77,6 +79,9 @@ private const val FOREIGN_INDEX = 1_000_000
  *   state, read only by itself ([OcWindow.isOwnState]), and a read of another thread's write before
  *   `τ` reads an unordered write of an arbitrary value ([withForeignWrites]). The cut must fall
  *   between atomic units ([writeBeforeRead]).
+ * - Under a model without thin air ([CatModel.noThinAir]), the writes of the state at `τ` and the
+ *   start locals take only the values of the input's runs, and the variables refined from the
+ *   step's counterexamples only their ranges ([stepHolds]).
  *
  * Spin reduction ([XcfaOcSpinConstraints]): a thread spins between two entries of the same cut if
  * it writes nothing in between and its live locals are equal at both. Dropping that iteration keeps
@@ -122,12 +127,34 @@ internal class OcGraphKInduction(
    * window encoding does not apply or the solver gives no answer within [budget].
    */
   fun stepHolds(k: Int, budget: Duration): Boolean? {
+    val deadline = TimeSource.Monotonic.markNow() + budget
+    var ranged = setOf<VarDecl<*>>()
+    while (true) {
+      val (holds, refinement) = query(k, -deadline.elapsedNow(), ranged)
+      // a counterexample may use values outside the ranges of the shared variables it writes at
+      // `τ`; once those are used, the ranges of the start locals are added too
+      if (holds != false || refinement.isEmpty() || deadline.hasPassedNow()) return holds
+      ranged = ranged + refinement
+      logger.info("k-induction: refining ranges of ${refinement.joinToString { it.name }}")
+    }
+  }
+
+  /**
+   * The step query for [k] whose state at `τ` keeps the variables in [ranged] within their ranges,
+   * and, if it has a counterexample, the variables whose ranges may exclude it.
+   */
+  private fun query(
+    k: Int,
+    budget: Duration,
+    ranged: Set<VarDecl<*>>,
+  ): Pair<Boolean?, Set<VarDecl<*>>> {
+    val none = setOf<VarDecl<*>>()
     val window =
       try {
-        OcWindow(loopProgram, k, state)
+        OcWindow(loopProgram, k, state, invariants = model.noThinAir, ranged = ranged)
       } catch (e: WindowUnsupported) {
         logger.mainStep("k-induction: no window (${e.message})")
-        return null
+        return null to none
       }
     var eg: XcfaToEventGraph.EventGraph
     try {
@@ -142,21 +169,21 @@ internal class OcGraphKInduction(
           .create()
     } catch (e: Exception) {
       logger.mainStep("k-induction: no window graph (${e.message?.take(160)})")
-      return null
+      return null to none
     }
     var isolated = setOf<Int>()
     val valueConstraints = stateValues(eg, window)
     if (state == WindowState.OWN_STATE) {
       writeBeforeRead(eg)?.let {
         logger.mainStep("k-induction: no window ($it)")
-        return null
+        return null to none
       }
       val foreign = withForeignWrites(eg, window)
       eg = foreign.eg
       isolated = setOf(foreign.envPid)
       valueConstraints.addAll(foreign.values)
     }
-    if (eg.violations.isEmpty()) return true
+    if (eg.violations.isEmpty()) return true to none
     // at least `k` cut entries after `τ`, counted by the writes of the entry markers
     val entries =
       window.entryMarkers.flatMap { v ->
@@ -211,15 +238,18 @@ internal class OcGraphKInduction(
           timer?.cancel(false)
         }
       return when {
-        interrupted.get() -> null
-        status?.isUnsat == true -> true
-        status?.isSat == true -> false
-        else -> null
+        interrupted.get() -> null to none
+        status?.isUnsat == true -> true to none
+        status?.isSat == true ->
+          false to
+            (runCatching { refinement(eg, window, isolated, checker.solver.model) }
+              .getOrDefault(none))
+        else -> null to none
       }
     } catch (e: Exception) {
       if (!interrupted.get())
         logger.mainStep("k-induction: window query failed (${e.message?.take(160)})")
-      return null
+      return null to none
     } finally {
       checker.solver.close()
     }
@@ -247,18 +277,45 @@ internal class OcGraphKInduction(
     return null
   }
 
-  /** The values of the writes of the state at `τ`, by [OcWindow.stateValues]. */
+  /**
+   * The shared variables of the writes of the state at `τ` (foreign writes included) in [model]
+   * whose ranges are not yet used, else the start locals whose ranges are not.
+   */
+  private fun refinement(
+    eg: XcfaToEventGraph.EventGraph,
+    window: OcWindow,
+    foreign: Set<Int>,
+    model: Valuation,
+  ): Set<VarDecl<*>> {
+    val guards = XcfaOcChecker.GuardValues(model)
+    val written =
+      eg.events
+        .filter { (_, byPid) ->
+          byPid.any { (pid, list) ->
+            list.any {
+              it.type == EventType.WRITE &&
+                (window.isState(it.edge, pid) || pid in foreign) &&
+                guards.holds(it.guardExpr)
+            }
+          }
+        }
+        .keys
+    return window.refinable(written).ifEmpty { window.refinableLocals() }
+  }
+
+  /** The values of the writes of the state at `τ`, by [OcWindow.stateConstraint]. */
   private fun stateValues(
     eg: XcfaToEventGraph.EventGraph,
     window: OcWindow,
   ): MutableList<Expr<BoolType>> {
     val constraints = mutableListOf<Expr<BoolType>>()
     for ((v, byPid) in eg.events) {
-      val values = window.stateValues(v) ?: continue
       for ((pid, list) in byPid) {
         list
           .filter { it.type == EventType.WRITE && window.isState(it.edge, pid) }
-          .forEach { constraints.add(Imply(it.guardExpr, oneOf(it.const.ref, values))) }
+          .forEach { w ->
+            window.stateConstraint(v, w.const.ref)?.let { constraints.add(Imply(w.guardExpr, it)) }
+          }
       }
     }
     return constraints
@@ -309,7 +366,7 @@ internal class OcGraphKInduction(
             E(const, EventType.WRITE, setOf(), envPid, r.edge, array = r.array, offset = r.offset)
           env.getOrPut(v) { mutableListOf() }.add(w)
           rfs.getOrPut(v) { mutableSetOf() }.add(R(RelationType.RF, w, r))
-          if (written != null) values.add(oneOf(const.ref, written))
+          window.foreignConstraint(instance, v, const.ref)?.let { values.add(it) }
         }
       }
     }
